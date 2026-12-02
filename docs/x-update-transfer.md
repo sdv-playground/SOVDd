@@ -1,7 +1,8 @@
-# x-update transfer: how an update's parts reach the server (proposal)
+# x-update transfer: how an update's parts reach the server
 
-Status: proposal, not served. It extends the [x-update](x-update.md) contract; nothing in it
-changes what a server serves today.
+Status: declared, not served. It extends the [x-update](x-update.md) contract so that a server
+and a client can state what they expect of each other; nothing in it changes what a server serves
+today, and whether a given server implements pulling is that server's decision.
 
 ## Problem
 
@@ -12,6 +13,12 @@ some deployments want them to: the bytes then travel once, straight to the devic
 through the client. An embedding machine manager may already do this outside the `/updates`
 lifecycle (`x-ota-pull-update`, a whole-campaign operation). A client of `/updates` cannot tell
 which parts the server wants pushed and which it will fetch, so it pushes everything.
+
+Pulling is also the usual shape of an over-the-air update: the campaign reaches the vehicle as a
+small manifest, pushed over whatever channel is at hand (a message bus, a diagnostic session), and
+the vehicle then fetches the payloads itself. The vehicle's connection comes and goes, so the
+fetch has to continue where it stopped instead of starting again. A push through a client cannot
+do that for the vehicle; a pull by the server can.
 
 ## What ISO 17978-3 says
 
@@ -30,7 +37,7 @@ which parts the server wants pushed and which it will fetch, so it pushes everyt
 So stating the transfer is an x-update extension, beside the standard members, and pulling at
 `prepare` is the behaviour §7.18.1.3 describes.
 
-## Proposal
+## The contract
 
 The server states, per part, whether it wants the part pushed or will pull it. The client may
 always push: a part uploaded before `prepare` is used as uploaded and is not fetched.
@@ -78,18 +85,32 @@ parts are uploaded or fetched, so a client sends `prepare` when `push` is empty.
 
 ### Pulling
 
-- The source is the part's URI in the uploaded manifest; the part's id is that URI, as for a
-  pushed payload today. The executor checks a fetched part against the digest and size the
-  manifest commits to, as it checks an uploaded one; a mismatch fails the update (FAILED, standard
-  error object).
-- The fetch happens in `prepare`: PREPARING covers it, and the standard `progress` counts it. A
-  part that cannot be fetched fails `prepare`; the update goes FAILED and the client may `DELETE`
-  it and register again, pushing the part this time.
+- **The manifest is verified first.** A server dereferences no URI from a manifest it has not
+  authenticated. Whatever the executor checks before it would install from a manifest (its
+  signature against the trust it holds, that it applies to this entity, that it is not a
+  rollback) is checked before the first fetch. A `pull` in the listing before that says only
+  what the server would do with this manifest once it holds; a manifest that fails the check
+  fails the update without a single request leaving the server.
+- The source is the part's URI in the verified manifest, and only that: a client cannot name
+  another source for a part. The part's id is that URI, as for a pushed payload today. A
+  deployment may narrow what the server fetches from (schemes, hosts); a part whose URI is outside
+  that is listed as `push`.
+- What is fetched is untrusted until it matches. The executor checks a fetched part against the
+  digest and size the manifest commits to, as it checks an uploaded one, and reads no more than
+  the committed size; a mismatch fails the update (FAILED, standard error object).
+- The fetch happens in `prepare`: PREPARING covers it, and the standard `progress` counts it.
+- **A lost connection is not a failure.** The executor keeps what it has fetched and continues
+  from there when the source is reachable again (for HTTP, a range request); it does not start
+  the part again, and the update stays PREPARING meanwhile. `prepare` fails for a part only when
+  the source refuses it or does not have it, when the fetched part does not match the manifest,
+  or when the client ends the update (`DELETE`). The update then goes FAILED and the client may
+  register again, pushing the part this time.
 - The URI must be reachable from the server, and valid until `prepare` has fetched it (a
   time-limited URL is issued for the server's network, not the client's). A client that knows it
   is not reachable pushes the part: an upload is always accepted while the update is REGISTERED.
-- Credentials: none beyond the URI. A URI that needs a bearer the server does not have is the
-  client's to push.
+- Credentials: none beyond the URI. The server presents nothing of its own to the source (no
+  device certificate, no token it holds for other purposes) unless the deployment configures
+  it. A URI that needs a bearer the server does not have is the client's to push.
 
 ### Backward compatibility
 
@@ -112,10 +133,12 @@ A server that serves none of this is a server whose every part is `push`. A clie
    small one the client pushes), and the per-update summary in the status member covers a client
    that wants one answer. Is the per-part form wanted, or only `transfer` on the update?
 2. Naming. §5.4.5 reads `x-<ext>-<name>`, with `<ext>` leading back to the extension's source;
-   `x-update` and its verbs have no `<ext>` part. This proposal keeps the new member inside the
+   `x-update` and its verbs have no `<ext>` part. This document keeps the new member inside the
    existing `x-update` object, consistent with what is served. Should the x-update names move to
    an `x-<ext>-` form as a whole, separately?
 3. Should the server be able to require `pull` (refuse an upload of a `pull` part with 409), e.g.
-   to keep large payloads off the client link? This draft never refuses an upload.
-4. `x-ota-pull-update` (the whole-campaign pull operation of an embedding machine manager) stays as
-   it is; with per-part pull on `/updates`, is it still needed by `/updates` clients?
+   to keep large payloads off the client link? This document never refuses an upload.
+4. `x-ota-pull-update` (the whole-campaign pull operation of an embedding machine manager) is that
+   embedder's own extension and outside this contract. Once a server serves per-part pull on
+   `/updates`, one of the two is redundant for it; which one stays is the embedder's decision, to be
+   taken when it implements this.
