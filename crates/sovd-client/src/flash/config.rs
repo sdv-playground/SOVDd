@@ -32,7 +32,7 @@ pub struct FlashConfig {
     pub gateway_id: Option<String>,
 
     /// The SOVD tree the SOVD-style paths are on (see [`crate::paths`]).
-    /// Default legacy, and then not serialized, so configs
+    /// Default [`Paths::default`]; legacy is then not serialized, so configs
     /// written before dialects existed read and write unchanged.
     #[serde(default, skip_serializing_if = "Paths::is_legacy")]
     pub paths: Paths,
@@ -260,7 +260,9 @@ impl FlashConfig {
         serde_json::to_string_pretty(self).map_err(|e| ConfigError::SerializeError(e.to_string()))
     }
 
-    /// Create a builder for programmatic configuration
+    /// Create a builder for programmatic configuration. Its paths are
+    /// [`Paths::default`] (legacy, or `/v1` flat in a build without
+    /// `dialect-legacy`) unless [`FlashConfigBuilder::paths`] sets them.
     pub fn builder(base_url: impl Into<String>) -> FlashConfigBuilder {
         FlashConfigBuilder::new(base_url)
     }
@@ -515,7 +517,7 @@ impl FlashConfigBuilder {
                 timeouts: TimeoutsConfig::default(),
                 component_id: None,
                 gateway_id: None,
-                paths: Paths::legacy(),
+                paths: Paths::default(),
                 insecure: false,
                 ca_cert_pem: None,
             },
@@ -566,7 +568,8 @@ impl FlashConfigBuilder {
     }
 
     /// Speak the resolved path map `paths` (see [`crate::paths`]); default
-    /// legacy. [`FlashClient::with_dialect`](crate::FlashClient::with_dialect)
+    /// [`Paths::default`] (legacy, or `/v1` flat without `dialect-legacy`).
+    /// [`FlashClient::with_dialect`](crate::FlashClient::with_dialect)
     /// resolves one by discovery.
     pub fn paths(mut self, paths: Paths) -> Self {
         self.config.paths = paths;
@@ -671,6 +674,7 @@ timeouts:
         assert_eq!(config.timeouts.upload_ms, 120_000);
     }
 
+    #[cfg(feature = "dialect-legacy")]
     #[test]
     fn test_path_resolution() {
         let config = FlashConfig::builder("http://localhost:8080")
@@ -730,6 +734,7 @@ timeouts:
         assert!(yaml.contains("http://localhost:8080"));
     }
 
+    #[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
     #[test]
     fn paths_default_legacy_and_round_trip() {
         // A legacy config serializes as before (no `paths` key) and reads back legacy.

@@ -237,6 +237,7 @@ async fn test_get_component_not_found() {
 // Data/Parameter Tests
 // =============================================================================
 
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn test_read_did_raw() {
     let server = create_test_server().await;
@@ -248,6 +249,7 @@ async fn test_read_did_raw() {
     assert_eq!(response.converted, Some(false));
 }
 
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn test_read_data_with_conversion() {
     // Create a DID store with conversions
@@ -273,6 +275,7 @@ async fn test_read_data_with_conversion() {
     assert_eq!(response.unit.as_deref(), Some("°C"));
 }
 
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn test_read_data_raw_mode() {
     // Create a DID store with conversions
@@ -609,6 +612,7 @@ dids:
 }
 
 /// Test accessing unknown DIDs without server-side definitions (tester-only conversion)
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn test_raw_did_access_without_definition() {
     let server = create_test_server().await;
@@ -629,6 +633,7 @@ async fn test_raw_did_access_without_definition() {
 
 /// Test client-side conversion for private data
 /// This demonstrates the workflow when server doesn't have definitions
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn test_client_side_conversion() {
     use sovd_conv::{DataType, DidDefinition, DidStore};

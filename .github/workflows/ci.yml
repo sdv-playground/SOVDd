@@ -41,6 +41,20 @@ jobs:
       - name: Tests (sovd-api, no legacy tree)
         run: cargo test -p sovd-api --no-default-features
 
+      # sovd-client with a single dialect (`dialect-legacy` / `dialect-v1`; both by default).
+      # Its own tests turn on `test-util` through the self dev-dependency.
+      - name: Clippy (sovd-client, v1 dialect only)
+        run: cargo clippy -p sovd-client --no-default-features --features dialect-v1 --all-targets -- -D warnings
+
+      - name: Tests (sovd-client, v1 dialect only)
+        run: cargo test -p sovd-client --no-default-features --features dialect-v1
+
+      - name: Clippy (sovd-client, legacy dialect only)
+        run: cargo clippy -p sovd-client --no-default-features --features dialect-legacy --all-targets -- -D warnings
+
+      - name: Tests (sovd-client, legacy dialect only)
+        run: cargo test -p sovd-client --no-default-features --features dialect-legacy
+
   neutral-names:
     name: neutral names
     runs-on: ubuntu-latest
