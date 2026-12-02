@@ -10,8 +10,8 @@ name = "sovd-cli"
 path = "src/main.rs"
 
 [dependencies]
-# Client library
-sovd-client = { path = "../sovd-client" }
+# Client library; its dialects come from this crate's features
+sovd-client = { path = "../sovd-client", default-features = false }
 
 # CLI parsing
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
@@ -37,3 +37,18 @@ hex = { workspace = true }
 dirs = "5"
 toml = { workspace = true }
 ctrlc = "3.4"
+
+[features]
+# The SOVD trees the binary can speak (`--dialect`), forwarded to sovd-client.
+default = ["dialect-legacy", "dialect-v1"]
+dialect-legacy = ["sovd-client/dialect-legacy"]
+dialect-v1 = ["sovd-client/dialect-v1"]
+
+[dev-dependencies]
+# The real router as the server under test (`TestServer`). `default-features = false`
+# on sovd-client, so a single-dialect test build keeps its one dialect.
+sovd-client = { path = "../sovd-client", default-features = false, features = ["test-util"] }
+sovd-api = { workspace = true }
+sovd-core = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
