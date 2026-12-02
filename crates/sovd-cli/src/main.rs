@@ -4,12 +4,14 @@
 
 mod commands;
 mod config;
+#[cfg(test)]
+mod dialect_tests;
 mod output;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use sovd_client::flash::FlashClient;
-use sovd_client::SovdClient;
+use sovd_client::{Dialect, SovdClient};
 use std::path::PathBuf;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
@@ -51,6 +53,11 @@ struct Cli {
     /// `--ca-cert` is given. For dev rigs with a self-signed device leaf only.
     #[arg(long)]
     insecure: bool,
+
+    /// SOVD tree to speak: `legacy`, or `v1` (the ISO 17978-3 tree; the node the
+    /// server presents is discovered). There is no fallback between them.
+    #[arg(long, env = "SOVD_DIALECT", default_value_t = Dialect::default())]
+    dialect: Dialect,
 
     /// Output format
     #[arg(short, long, value_enum, default_value = "table")]
@@ -400,52 +407,52 @@ async fn main() -> Result<()> {
     // Execute command
     match &cli.command {
         Commands::List => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::list(&client, &ctx).await?;
         }
 
         Commands::Info { ecu } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::info(&client, ecu, &ctx).await?;
         }
 
         Commands::Data { ecu } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::data(&client, ecu, &ctx).await?;
         }
 
         Commands::Read { ecu, params, all } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::read(&client, ecu, params, *all, &ctx).await?;
         }
 
         Commands::Write { ecu, param, value } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::write(&client, ecu, param, value, &ctx).await?;
         }
 
         Commands::Faults { ecu, active, clear } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::faults(&client, ecu, *active, *clear, &ctx).await?;
         }
 
         Commands::Monitor { ecu, params, rate } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::monitor(&client, ecu, params.clone(), *rate, &ctx).await?;
         }
 
         Commands::Session { ecu, session_type } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::session(&client, ecu, session_type, &ctx).await?;
         }
 
         Commands::Unlock { ecu, level, key } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::unlock(&client, ecu, *level, key.as_deref(), &ctx).await?;
         }
 
         Commands::Outputs { ecu } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::outputs(&client, ecu, &ctx).await?;
         }
 
@@ -455,33 +462,22 @@ async fn main() -> Result<()> {
             action,
             value,
         } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::actuate(&client, ecu, output, action, value.as_deref(), &ctx).await?;
         }
 
         Commands::Flash { ecu, file } => {
-            // Flash is destructive, so it honours the same global auth flags as
-            // every other command (bearer token + TLS trust), threaded through
-            // the flash config builder.
-            let mut builder = sovd_client::flash::FlashConfig::builder(&merged.server)
-                .component_id(ecu)
-                .insecure(auth.insecure)
-                .ca_cert_pem(auth.ca_cert_pem.clone());
-            if let Some(token) = &auth.token {
-                builder = builder.bearer(token);
-            }
-            let flash_client =
-                FlashClient::new(builder.build()).context("Failed to create flash client")?;
+            let flash_client = create_flash_client(&merged.server, ecu, &auth, cli.dialect).await?;
             commands::flash(&flash_client, file, &ctx).await?;
         }
 
         Commands::Reset { ecu, reset_type } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::reset(&client, ecu, reset_type.as_deref(), &ctx).await?;
         }
 
         Commands::Ops { ecu } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::ops(&client, ecu, &ctx).await?;
         }
 
@@ -491,7 +487,7 @@ async fn main() -> Result<()> {
             action,
             params,
         } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::run(
                 &client,
                 ecu,
@@ -523,7 +519,7 @@ async fn main() -> Result<()> {
             since,
             until,
         } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             match action.as_str() {
                 "list" => {
                     let args = commands::logs::LogArgs {
@@ -576,7 +572,7 @@ async fn main() -> Result<()> {
             out,
             dir,
         } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::bulk_data::run(
                 &client,
                 ecu,
@@ -593,7 +589,7 @@ async fn main() -> Result<()> {
         }
 
         Commands::Diagnostics { ecu, probe_id, tag } => {
-            let client = create_client(&merged.server, &auth)?;
+            let client = create_client(&merged.server, &auth, cli.dialect).await?;
             commands::diagnostics::diagnostics(
                 &client,
                 ecu,
@@ -639,13 +635,40 @@ impl ClientAuth {
 /// Create a SOVD client for the given server URL, honouring the resolved auth:
 /// a bearer token when present, otherwise an unauthenticated client — both
 /// verifying against the pinned CA (or skipping verification when `--insecure`).
-fn create_client(server: &str, auth: &ClientAuth) -> Result<SovdClient> {
+/// It speaks `dialect` (on `v1` the server's node is discovered here, once).
+async fn create_client(server: &str, auth: &ClientAuth, dialect: Dialect) -> Result<SovdClient> {
     let ca = auth.ca_cert_pem.as_deref();
     match &auth.token {
         Some(token) => SovdClient::with_bearer_token_verifying(server, token, auth.insecure, ca),
         None => SovdClient::new_verifying(server, auth.insecure, ca),
     }
-    .context("Failed to create SOVD client")
+    .context("Failed to create SOVD client")?
+    .with_dialect(dialect)
+    .await
+    .context("Failed to discover the SOVD node")
+}
+
+/// Create the flash client for `ecu`. Flash is destructive, so it honours the
+/// same global auth flags as every other command (bearer token + TLS trust),
+/// threaded through the flash config builder, and speaks the same `dialect`.
+async fn create_flash_client(
+    server: &str,
+    ecu: &str,
+    auth: &ClientAuth,
+    dialect: Dialect,
+) -> Result<FlashClient> {
+    let mut builder = sovd_client::flash::FlashConfig::builder(server)
+        .component_id(ecu)
+        .insecure(auth.insecure)
+        .ca_cert_pem(auth.ca_cert_pem.clone());
+    if let Some(token) = &auth.token {
+        builder = builder.bearer(token);
+    }
+    FlashClient::new(builder.build())
+        .context("Failed to create flash client")?
+        .with_dialect(dialect)
+        .await
+        .context("Failed to discover the SOVD node")
 }
 
 // Implement conversion for OutputFormat to string (for config merge)
@@ -671,22 +694,32 @@ mod tests {
     }
 
     /// With a token, we build the bearer client; without, the unauthenticated
-    /// one. Both must construct successfully (client-build does no network I/O).
-    #[test]
-    fn create_client_selects_by_token_presence() {
+    /// one. Both must construct successfully (client-build, and the legacy
+    /// dialect, do no network I/O).
+    #[cfg(feature = "dialect-legacy")]
+    #[tokio::test]
+    async fn create_client_selects_by_token_presence() {
         let with_token = ClientAuth {
             token: Some("jwt.abc.def".to_string()),
             ca_cert_pem: None,
             insecure: false,
         };
-        assert!(create_client("http://localhost:8080", &with_token).is_ok());
+        assert!(
+            create_client("http://localhost:8080", &with_token, Dialect::Legacy)
+                .await
+                .is_ok()
+        );
 
         let no_token = ClientAuth {
             token: None,
             ca_cert_pem: None,
             insecure: true,
         };
-        assert!(create_client("http://localhost:8080", &no_token).is_ok());
+        assert!(
+            create_client("http://localhost:8080", &no_token, Dialect::Legacy)
+                .await
+                .is_ok()
+        );
     }
 
     /// A `--ca-cert` path that doesn't exist fails up front (at auth resolution),
