@@ -1,8 +1,11 @@
 //! Root capability document — ISO 17978-3 §7.6.3 Table 53 (SOVDServer entity).
 
+use std::collections::BTreeMap;
+
 use axum::extract::State;
 use axum::{Extension, Json};
 use serde::Serialize;
+use sovd_core::TransferMode;
 
 use crate::auth::ClientContext;
 use crate::state::AppState;
@@ -34,12 +37,18 @@ pub struct XUpdateRoot {
     /// Ids of the components whose backend supports software update, sorted.
     #[serde(rename = "update-targets")]
     pub update_targets: Vec<String>,
+    /// The transfer modes each update target's executor supports, preferred
+    /// first, keyed by the ids in `update-targets` (`/v1` only, see
+    /// `updates::x_update_transfer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<BTreeMap<String, Vec<TransferMode>>>,
 }
 
 /// GET {base}/ — the SOVD server's capability document (§7.6.3 Table 53).
 ///
 /// C-031 non-leakage: `update-targets` is filtered to the components the
-/// client's scopes permit, like the components listing.
+/// client's scopes permit, like the components listing; `transfer` names
+/// exactly those targets.
 pub async fn get_root(
     State(state): State<AppState>,
     Extension(tree): Extension<Tree>,
@@ -62,12 +71,21 @@ pub async fn get_root(
         .map(|(id, _)| id.clone())
         .collect();
     update_targets.sort();
+    let transfer = (tree == Tree::V1).then(|| {
+        update_targets
+            .iter()
+            .map(|id| (id.clone(), backends[id].update_transfer()))
+            .collect()
+    });
 
     Json(RootCapabilityResponse {
         id: "sovd-server".to_string(),
         name: "SOVDd".to_string(),
         components: (!backends.is_empty()).then(|| format!("{}/components", tree.base())),
         updates,
-        x_update: XUpdateRoot { update_targets },
+        x_update: XUpdateRoot {
+            update_targets,
+            transfer,
+        },
     })
 }

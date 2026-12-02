@@ -34,8 +34,8 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sovd_core::{
-    HeldState, HeldUpdate, PackageStream, UpdatePackageContext, UpdatePackageDescriptor,
-    UpdatePartRef, VerdictScope,
+    HeldState, HeldUpdate, PackageStream, TransferMode, UpdatePackageContext,
+    UpdatePackageDescriptor, UpdatePartRef, VerdictScope,
 };
 use uuid::Uuid;
 
@@ -230,6 +230,16 @@ pub(crate) fn x_update_verdict_scope(
     backend: &dyn sovd_core::DiagnosticBackend,
 ) -> Option<XUpdateVerdictScope> {
     (tree == Tree::V1).then(|| backend.verdict_scope().into())
+}
+
+/// `x-update.transfer`: the transfer modes `backend`'s executor supports,
+/// preferred first, as the backend states them. Served under `/v1` only; the
+/// legacy tree keeps its bodies as they were.
+pub(crate) fn x_update_transfer(
+    tree: Tree,
+    backend: &dyn sovd_core::DiagnosticBackend,
+) -> Option<Vec<TransferMode>> {
+    (tree == Tree::V1).then(|| backend.update_transfer())
 }
 
 /// `x-update.verdict_scope`: how this update is settled.

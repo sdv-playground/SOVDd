@@ -1,8 +1,8 @@
 # x-update transfer: how an update's parts reach the server
 
-Status: declared, not served. It extends the [x-update](x-update.md) contract so that a server
-and a client can state what they expect of each other; nothing in it changes what a server serves
-today, and whether a given server implements pulling is that server's decision.
+Status: the capability is served under /v1; pulling itself is each entity's executor's to
+implement, and none is required to. It extends the [x-update](x-update.md) contract so that a
+server and a client can state what they expect of each other.
 
 ## Problem
 
@@ -109,8 +109,8 @@ A server that serves no `transfer` is a server that takes pushes only. A client 
 
 ### In this crate
 
-- A `DiagnosticBackend` method reporting the entity's supported modes (default `["push"]`); the
-  two capability documents are built from it.
+- `DiagnosticBackend::update_transfer` reports the entity's supported modes (default
+  `["push"]`); the two capability documents are built from it.
 - The fetch itself is the backend's, as an embedding machine manager's copy-versus-fetch
   reconciliation of the parts it lacks already is; this crate only reports the capability.
 

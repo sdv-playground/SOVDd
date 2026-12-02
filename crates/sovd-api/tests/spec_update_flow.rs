@@ -3097,7 +3097,7 @@ async fn execute_takes_no_parameter_on_v1() {
         let (_, body) = get_json(&server, "/v1/components/dev1").await;
         assert_eq!(
             body["capabilities"]["x-update"],
-            serde_json::json!({ "verdict": verdict, "verdict_scope": "update" }),
+            serde_json::json!({ "verdict": verdict, "verdict_scope": "update", "transfer": ["push"] }),
             "{shape}"
         );
         let (_, body) = get_json(&server, "/vehicle/v1/components/dev1").await;

@@ -6,11 +6,11 @@ use axum::extract::{Path, State};
 use axum::{Extension, Json};
 use serde::Serialize;
 
-use sovd_core::{Capabilities, DataCategory};
+use sovd_core::{Capabilities, DataCategory, TransferMode};
 
 use crate::auth::ClientContext;
 use crate::error::ApiError;
-use crate::handlers::updates::{x_update_verdict_scope, XUpdateVerdictScope};
+use crate::handlers::updates::{x_update_transfer, x_update_verdict_scope, XUpdateVerdictScope};
 use crate::state::AppState;
 use crate::topology::NodeTopology;
 use crate::Tree;
@@ -117,6 +117,10 @@ pub struct XUpdateCapability {
     /// (`/v1` only, see `updates::x_update_verdict_scope`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict_scope: Option<XUpdateVerdictScope>,
+    /// The transfer modes the executor supports, preferred first (`/v1`
+    /// only, see `updates::x_update_transfer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<Vec<TransferMode>>,
 }
 
 impl From<&Capabilities> for CapabilitiesResponse {
@@ -366,14 +370,17 @@ pub async fn get_component(
     let caps = backend.capabilities();
     let mut capabilities = CapabilitiesResponse::from(caps);
     let verdict_scope = x_update_verdict_scope(tree, backend.as_ref());
+    let transfer = x_update_transfer(tree, backend.as_ref());
     capabilities.x_update = match backend.update_shape() {
         "banked" => Some(XUpdateCapability {
             verdict: true,
             verdict_scope,
+            transfer,
         }),
         "singleshot" => Some(XUpdateCapability {
             verdict: false,
             verdict_scope,
+            transfer,
         }),
         _ => None,
     };
