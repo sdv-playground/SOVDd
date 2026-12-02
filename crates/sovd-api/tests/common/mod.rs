@@ -260,6 +260,11 @@ pub struct BankedBackend {
     pub transfer: Vec<TransferMode>,
     pub flash_state: Mutex<FlashState>,
     pub next_id: Mutex<u64>,
+    /// Calls of `commit_flash` / `rollback_flash`.
+    pub commits: Mutex<usize>,
+    pub rollbacks: Mutex<usize>,
+    /// Make `commit_flash` fail (the trial stays `Activated`).
+    pub fail_commit: Mutex<bool>,
 }
 
 impl BankedBackend {
@@ -281,6 +286,9 @@ impl BankedBackend {
             transfer: vec![TransferMode::Push],
             flash_state: Mutex::new(FlashState::Transferring),
             next_id: Mutex::new(0),
+            commits: Mutex::new(0),
+            rollbacks: Mutex::new(0),
+            fail_commit: Mutex::new(false),
         }
     }
 }
@@ -393,10 +401,15 @@ impl DiagnosticBackend for BankedBackend {
         Ok(())
     }
     async fn commit_flash(&self) -> BackendResult<()> {
+        *self.commits.lock() += 1;
+        if *self.fail_commit.lock() {
+            return Err(BackendError::Internal("commit refused".into()));
+        }
         *self.flash_state.lock() = FlashState::Committed;
         Ok(())
     }
     async fn rollback_flash(&self) -> BackendResult<()> {
+        *self.rollbacks.lock() += 1;
         *self.flash_state.lock() = FlashState::RolledBack;
         Ok(())
     }
