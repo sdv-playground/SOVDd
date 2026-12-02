@@ -23,7 +23,7 @@ use sovd_core::{
     EntityInfo, FaultFilter, FaultsResult, OperationExecution, OperationInfo, ParameterInfo,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 
 // ---------------------------------------------------------------------------
 // Mock backends
@@ -283,11 +283,11 @@ async fn v1_node_only_entity_is_405_precondition_not_fulfilled() {
 // GET status — Table 280 C2 `restart` link, both trees
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn restart_link_only_when_the_entity_controls_its_restart() {
     let server = server().await;
-    for base in [V1, LEGACY] {
+    for tree in Tree::ALL {
+        let base = tree.base();
         let body: serde_json::Value = get(&server, &format!("{base}/components/legacy/status"))
             .await
             .json()

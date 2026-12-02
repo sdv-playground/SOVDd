@@ -11,8 +11,6 @@
 //!
 //! Mirrors the `TestServer` in-process pattern from `data_categories.rs`.
 
-#![cfg(feature = "legacy-tree")]
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,7 +23,7 @@ use sovd_core::{
     FaultFilter, FaultsResult, OperationExecution, OperationInfo, ParameterInfo,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 
 // ---------------------------------------------------------------------------
 // Mock backend
@@ -158,10 +156,16 @@ fn http() -> reqwest::Client {
 }
 
 /// PUT a write body to `engine_rpm` and return the raw response.
-async fn put_write(server: &TestServer, param: &str, body: serde_json::Value) -> reqwest::Response {
+async fn put_write(
+    server: &TestServer,
+    tree: Tree,
+    param: &str,
+    body: serde_json::Value,
+) -> reqwest::Response {
     let url = format!(
-        "{}/vehicle/v1/components/ecu1/data/{}",
+        "{}{}/components/ecu1/data/{}",
         server.base_url(),
+        tree.base(),
         param
     );
     http().put(url).json(&body).send().await.expect("put")
@@ -174,35 +178,44 @@ async fn put_write(server: &TestServer, param: &str, body: serde_json::Value) ->
 /// Drive a write that the ECU rejects with `nrc`; assert the mapped HTTP
 /// status and that the `error-response` body carries service/nrc/http_code.
 async fn assert_nrc_maps_to(nrc: u8, expected_status: u16) {
-    let server = server_with(WriteBackend::new("ecu1").with_nrc(nrc)).await;
-    let resp = put_write(&server, "engine_rpm", serde_json::json!({"value": 1000})).await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with(WriteBackend::new("ecu1").with_nrc(nrc)).await;
+        let resp = put_write(
+            &server,
+            tree,
+            "engine_rpm",
+            serde_json::json!({"value": 1000}),
+        )
+        .await;
 
-    assert_eq!(
-        resp.status().as_u16(),
-        expected_status,
-        "NRC 0x{nrc:02X} should map to HTTP {expected_status}"
-    );
+        assert_eq!(
+            resp.status().as_u16(),
+            expected_status,
+            "NRC 0x{nrc:02X} should map to HTTP {expected_status}"
+        );
 
-    let body: serde_json::Value = resp.json().await.expect("error body json");
-    assert_eq!(
-        body["error_code"], "error-response",
-        "error_code must be error-response: {body}"
-    );
-    // service + nrc + http_code are all present (parameters are string[]).
-    assert_eq!(
-        body["parameters"]["service"][0], "0x2E",
-        "service param: {body}"
-    );
-    assert_eq!(
-        body["parameters"]["nrc"][0],
-        format!("0x{nrc:02X}"),
-        "nrc param: {body}"
-    );
-    assert_eq!(
-        body["parameters"]["http_code"][0],
-        expected_status.to_string(),
-        "http_code param must match the mapped status: {body}"
-    );
+        let body: serde_json::Value = resp.json().await.expect("error body json");
+        assert_eq!(
+            body["error_code"], "error-response",
+            "error_code must be error-response: {body}"
+        );
+        // service + nrc + http_code are all present (parameters are string[]).
+        assert_eq!(
+            body["parameters"]["service"][0], "0x2E",
+            "service param: {body}"
+        );
+        assert_eq!(
+            body["parameters"]["nrc"][0],
+            format!("0x{nrc:02X}"),
+            "nrc param: {body}"
+        );
+        assert_eq!(
+            body["parameters"]["http_code"][0],
+            expected_status.to_string(),
+            "http_code param must match the mapped status: {body}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -337,100 +350,173 @@ async fn real_path_exceeded_attempts_maps_to_403_not_429() {
 
 #[tokio::test]
 async fn converted_did_writes_physical_value() {
-    // engine_rpm has a conversion (scale 0.25): physical 1000 rpm → raw 4000
-    // → big-endian [0x0F, 0xA0]. The body is `{value: 1000}` (physical), and
-    // the server infers "converted" from the DID definition.
-    let server = server_with(WriteBackend::new("ecu1")).await;
-    let resp = put_write(&server, "engine_rpm", serde_json::json!({"value": 1000})).await;
-    assert_eq!(resp.status().as_u16(), 204, "converted write → 204");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // engine_rpm has a conversion (scale 0.25): physical 1000 rpm → raw 4000
+        // → big-endian [0x0F, 0xA0]. The body is `{value: 1000}` (physical), and
+        // the server infers "converted" from the DID definition.
+        let server = server_with(WriteBackend::new("ecu1")).await;
+        let resp = put_write(
+            &server,
+            tree,
+            "engine_rpm",
+            serde_json::json!({"value": 1000}),
+        )
+        .await;
+        assert_eq!(
+            resp.status().as_u16(),
+            204,
+            "{tree:?}: converted write → 204"
+        );
 
-    // Read it back; the decoded physical value round-trips to 1000.
-    let url = format!(
-        "{}/vehicle/v1/components/ecu1/data/engine_rpm",
-        server.base_url()
-    );
-    let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
-    assert_eq!(read["raw"], "0fa0", "raw bytes = 4000 BE: {read}");
-    assert_eq!(read["value"], 1000.0, "decoded physical value: {read}");
+        // Read it back; the decoded physical value round-trips to 1000.
+        let url = format!(
+            "{}{}/components/ecu1/data/engine_rpm",
+            server.base_url(),
+            tree.base()
+        );
+        let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
+        match tree {
+            // `/v1` answers a `ReadValue` (`{"id", "data"}`): the physical value, and
+            // the raw bytes under `?raw=true`.
+            Tree::V1 => {
+                assert_eq!(
+                    read["data"], 1000.0,
+                    "{tree:?}: decoded physical value: {read}"
+                );
+                let url = format!(
+                    "{}{}/components/ecu1/data/engine_rpm?raw=true",
+                    server.base_url(),
+                    tree.base()
+                );
+                let raw: serde_json::Value =
+                    http().get(url).send().await.unwrap().json().await.unwrap();
+                assert_eq!(raw["data"], "0fa0", "{tree:?}: raw bytes = 4000 BE: {raw}");
+            }
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                let raw = match tree {
+                    Tree::V1 => &read["data"],
+                    #[cfg(feature = "legacy-tree")]
+                    Tree::Legacy => &read["raw"],
+                };
+                assert_eq!(raw, "0fa0", "{tree:?}: raw bytes = 4000 BE: {read}");
+                assert_eq!(read["value"], 1000.0, "decoded physical value: {read}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
 async fn raw_did_writes_hex_string_verbatim() {
-    // raw_blob has NO conversion → `value` is a raw byte representation; a hex
-    // string is decoded to those bytes verbatim.
-    let server = server_with(WriteBackend::new("ecu1")).await;
-    let resp = put_write(
-        &server,
-        "raw_blob",
-        serde_json::json!({"value": "deadbeef"}),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 204, "raw write → 204");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // raw_blob has NO conversion → `value` is a raw byte representation; a hex
+        // string is decoded to those bytes verbatim.
+        let server = server_with(WriteBackend::new("ecu1")).await;
+        let resp = put_write(
+            &server,
+            tree,
+            "raw_blob",
+            serde_json::json!({"value": "deadbeef"}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 204, "raw write → 204");
 
-    let url = format!(
-        "{}/vehicle/v1/components/ecu1/data/raw_blob?raw=true",
-        server.base_url()
-    );
-    let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
-    assert_eq!(read["raw"], "deadbeef", "raw bytes verbatim: {read}");
+        let url = format!(
+            "{}{}/components/ecu1/data/raw_blob?raw=true",
+            server.base_url(),
+            tree.base()
+        );
+        let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
+        let raw = match tree {
+            Tree::V1 => &read["data"],
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => &read["raw"],
+        };
+        assert_eq!(raw, "deadbeef", "{tree:?}: raw bytes verbatim: {read}");
+    }
 }
 
 #[tokio::test]
 async fn raw_did_writes_byte_array() {
-    // A byte array is also a valid raw representation.
-    let server = server_with(WriteBackend::new("ecu1")).await;
-    let resp = put_write(
-        &server,
-        "raw_blob",
-        serde_json::json!({"value": [1, 2, 3, 4]}),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 204);
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // A byte array is also a valid raw representation.
+        let server = server_with(WriteBackend::new("ecu1")).await;
+        let resp = put_write(
+            &server,
+            tree,
+            "raw_blob",
+            serde_json::json!({"value": [1, 2, 3, 4]}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 204);
 
-    let url = format!(
-        "{}/vehicle/v1/components/ecu1/data/raw_blob?raw=true",
-        server.base_url()
-    );
-    let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
-    assert_eq!(read["raw"], "01020304", "byte array → bytes: {read}");
+        let url = format!(
+            "{}{}/components/ecu1/data/raw_blob?raw=true",
+            server.base_url(),
+            tree.base()
+        );
+        let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
+        let raw = match tree {
+            Tree::V1 => &read["data"],
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => &read["raw"],
+        };
+        assert_eq!(raw, "01020304", "{tree:?}: byte array → bytes: {read}");
+    }
 }
 
 #[tokio::test]
 async fn stray_format_key_is_ignored_not_500() {
-    // The non-spec `format` field was removed; an old client that still sends
-    // it must not 500 — serde ignores the extra key and the write succeeds on
-    // `value` alone.
-    let server = server_with(WriteBackend::new("ecu1")).await;
-    let resp = put_write(
-        &server,
-        "raw_blob",
-        serde_json::json!({"value": "deadbeef", "format": "hex"}),
-    )
-    .await;
-    assert_eq!(
-        resp.status().as_u16(),
-        204,
-        "stray format key must be ignored, not 500: {}",
-        resp.status()
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // The non-spec `format` field was removed; an old client that still sends
+        // it must not 500 — serde ignores the extra key and the write succeeds on
+        // `value` alone.
+        let server = server_with(WriteBackend::new("ecu1")).await;
+        let resp = put_write(
+            &server,
+            tree,
+            "raw_blob",
+            serde_json::json!({"value": "deadbeef", "format": "hex"}),
+        )
+        .await;
+        assert_eq!(
+            resp.status().as_u16(),
+            204,
+            "stray format key must be ignored, not 500: {}",
+            resp.status()
+        );
 
-    let url = format!(
-        "{}/vehicle/v1/components/ecu1/data/raw_blob?raw=true",
-        server.base_url()
-    );
-    let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
-    assert_eq!(read["raw"], "deadbeef", "value still honored: {read}");
+        let url = format!(
+            "{}{}/components/ecu1/data/raw_blob?raw=true",
+            server.base_url(),
+            tree.base()
+        );
+        let read: serde_json::Value = http().get(url).send().await.unwrap().json().await.unwrap();
+        let raw = match tree {
+            Tree::V1 => &read["data"],
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => &read["raw"],
+        };
+        assert_eq!(raw, "deadbeef", "{tree:?}: value still honored: {read}");
+    }
 }
 
 #[tokio::test]
 async fn missing_value_key_is_400_not_500() {
-    // A body with no `value` is a malformed request (Json rejects the missing
-    // required field) — must be a 4xx, never a 500.
-    let server = server_with(WriteBackend::new("ecu1")).await;
-    let resp = put_write(&server, "raw_blob", serde_json::json!({"nope": 1})).await;
-    assert!(
-        resp.status().is_client_error(),
-        "missing value → client error, got {}",
-        resp.status()
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // A body with no `value` is a malformed request (Json rejects the missing
+        // required field) — must be a 4xx, never a 500.
+        let server = server_with(WriteBackend::new("ecu1")).await;
+        let resp = put_write(&server, tree, "raw_blob", serde_json::json!({"nope": 1})).await;
+        assert!(
+            resp.status().is_client_error(),
+            "missing value → client error, got {}",
+            resp.status()
+        );
+    }
 }

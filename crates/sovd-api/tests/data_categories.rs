@@ -14,8 +14,6 @@
 //! These mirror the `TestServer` in-process pattern from
 //! `definitions_e2e.rs` / `spec_update_flow.rs`.
 
-#![cfg(feature = "legacy-tree")]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -27,7 +25,7 @@ use sovd_core::{
     EntityInfo, FaultFilter, FaultsResult, OperationExecution, OperationInfo, ParameterInfo,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 
 // ---------------------------------------------------------------------------
 // Mock backends
@@ -268,133 +266,174 @@ fn ids_in_list(body: &serde_json::Value) -> Vec<String> {
 
 #[tokio::test]
 async fn data_categories_lists_distinct_categories() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(&server, "/vehicle/v1/components/ecu1/data-categories").await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(
+            &server,
+            &format!("{}/components/ecu1/data-categories", tree.base()),
+        )
+        .await;
 
-    let items = body["items"].as_array().expect("items");
-    let tokens: Vec<&str> = items.iter().filter_map(|i| i["item"].as_str()).collect();
-    // VIN/ecu_sw_version/explicit → identData; engine_rpm → currentData.
-    assert!(
-        tokens.contains(&"identData"),
-        "expected identData in {tokens:?}"
-    );
-    assert!(
-        tokens.contains(&"currentData"),
-        "expected currentData in {tokens:?}"
-    );
-    // Distinct: each category appears exactly once.
-    assert_eq!(tokens.len(), 2, "categories must be distinct: {tokens:?}");
-    // Table 73: each entry carries a translation id.
-    assert!(items
-        .iter()
-        .all(|i| i["category_translation_id"].is_string()));
+        let items = body["items"].as_array().expect("items");
+        let tokens: Vec<&str> = items.iter().filter_map(|i| i["item"].as_str()).collect();
+        // VIN/ecu_sw_version/explicit → identData; engine_rpm → currentData.
+        assert!(
+            tokens.contains(&"identData"),
+            "expected identData in {tokens:?}"
+        );
+        assert!(
+            tokens.contains(&"currentData"),
+            "expected currentData in {tokens:?}"
+        );
+        // Distinct: each category appears exactly once.
+        assert_eq!(tokens.len(), 2, "categories must be distinct: {tokens:?}");
+        // Table 73: each entry carries a translation id.
+        assert!(items
+            .iter()
+            .all(|i| i["category_translation_id"].is_string()));
+    }
 }
 
 #[tokio::test]
 async fn list_data_includes_category_on_every_item() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(&server, "/vehicle/v1/components/ecu1/data").await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(&server, &format!("{}/components/ecu1/data", tree.base())).await;
 
-    // ValueMetaData.category is M — every listed item carries a category.
-    let items = body["items"].as_array().expect("items");
-    assert_eq!(items.len(), 4);
-    assert!(
-        items.iter().all(|i| i["category"].is_string()),
-        "every item must carry category: {body}"
-    );
+        // ValueMetaData.category is M — every listed item carries a category.
+        let items = body["items"].as_array().expect("items");
+        assert_eq!(items.len(), 4);
+        assert!(
+            items.iter().all(|i| i["category"].is_string()),
+            "every item must carry category: {body}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn filter_categories_ident_returns_only_identification_dids() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(
-        &server,
-        "/vehicle/v1/components/ecu1/data?categories=identData",
-    )
-    .await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(
+            &server,
+            &format!("{}/components/ecu1/data?categories=identData", tree.base()),
+        )
+        .await;
 
-    let ids = ids_in_list(&body);
-    // VIN (F190), ECU SW version (F189), and the explicit override (F201).
-    assert!(ids.contains(&"vin".to_string()), "ids: {ids:?}");
-    assert!(ids.contains(&"ecu_sw_version".to_string()), "ids: {ids:?}");
-    assert!(ids.contains(&"explicit_ident".to_string()), "ids: {ids:?}");
-    // engine_rpm is a measurement → excluded.
-    assert!(!ids.contains(&"engine_rpm".to_string()), "ids: {ids:?}");
-    // Every returned item is identData.
-    assert!(categories_in_list(&body).iter().all(|c| c == "identData"));
+        let ids = ids_in_list(&body);
+        // VIN (F190), ECU SW version (F189), and the explicit override (F201).
+        assert!(ids.contains(&"vin".to_string()), "ids: {ids:?}");
+        assert!(ids.contains(&"ecu_sw_version".to_string()), "ids: {ids:?}");
+        assert!(ids.contains(&"explicit_ident".to_string()), "ids: {ids:?}");
+        // engine_rpm is a measurement → excluded.
+        assert!(!ids.contains(&"engine_rpm".to_string()), "ids: {ids:?}");
+        // Every returned item is identData.
+        assert!(categories_in_list(&body).iter().all(|c| c == "identData"));
+    }
 }
 
 #[tokio::test]
 async fn filter_categories_current_returns_only_measurements() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(
-        &server,
-        "/vehicle/v1/components/ecu1/data?categories=currentData",
-    )
-    .await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(
+            &server,
+            &format!(
+                "{}/components/ecu1/data?categories=currentData",
+                tree.base()
+            ),
+        )
+        .await;
 
-    let ids = ids_in_list(&body);
-    assert_eq!(ids, vec!["engine_rpm".to_string()], "ids: {ids:?}");
+        let ids = ids_in_list(&body);
+        assert_eq!(ids, vec!["engine_rpm".to_string()], "ids: {ids:?}");
+    }
 }
 
 #[tokio::test]
 async fn filter_categories_explode_or_combines_repeated_keys() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    // explode=true: two repeated keys, OR-combined → both categories present.
-    let body = get_json(
-        &server,
-        "/vehicle/v1/components/ecu1/data?categories=identData&categories=currentData",
-    )
-    .await;
-    // All four DIDs come back (3 ident + 1 current).
-    assert_eq!(ids_in_list(&body).len(), 4);
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        // explode=true: two repeated keys, OR-combined → both categories present.
+        let body = get_json(
+            &server,
+            &format!(
+                "{}/components/ecu1/data?categories=identData&categories=currentData",
+                tree.base()
+            ),
+        )
+        .await;
+        // All four DIDs come back (3 ident + 1 current).
+        assert_eq!(ids_in_list(&body).len(), 4);
+    }
 }
 
 #[tokio::test]
 async fn no_filter_returns_all() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(&server, "/vehicle/v1/components/ecu1/data").await;
-    assert_eq!(ids_in_list(&body).len(), 4);
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(&server, &format!("{}/components/ecu1/data", tree.base())).await;
+        assert_eq!(ids_in_list(&body).len(), 4);
+    }
 }
 
 #[tokio::test]
 async fn unknown_category_filters_to_empty() {
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    // A custom / unknown category token resolves to "no match", not the
-    // unfiltered list.
-    let body = get_json(
-        &server,
-        "/vehicle/v1/components/ecu1/data?categories=x-acme-foo",
-    )
-    .await;
-    assert!(ids_in_list(&body).is_empty(), "body: {body}");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        // A custom / unknown category token resolves to "no match", not the
+        // unfiltered list.
+        let body = get_json(
+            &server,
+            &format!("{}/components/ecu1/data?categories=x-acme-foo", tree.base()),
+        )
+        .await;
+        assert!(ids_in_list(&body).is_empty(), "body: {body}");
+    }
 }
 
 #[tokio::test]
 async fn standard_ident_did_defaults_to_ident_data_without_explicit_definition() {
-    // F189 (ECU SW version) is in 0xF180..=0xF19E and has NO explicit
-    // category — it must resolve to identData by the DID-number default.
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(&server, "/vehicle/v1/components/ecu1/data").await;
-    let sw = body["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["id"] == "ecu_sw_version")
-        .expect("ecu_sw_version present");
-    assert_eq!(sw["category"], "identData");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // F189 (ECU SW version) is in 0xF180..=0xF19E and has NO explicit
+        // category — it must resolve to identData by the DID-number default.
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(&server, &format!("{}/components/ecu1/data", tree.base())).await;
+        let sw = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == "ecu_sw_version")
+            .expect("ecu_sw_version present");
+        assert_eq!(sw["category"], "identData");
+    }
 }
 
 #[tokio::test]
 async fn single_read_does_not_carry_category() {
-    // ReadValue (Table 85) has no `category` attribute — the per-resource
-    // read must not invent one.
-    let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
-    let body = get_json(&server, "/vehicle/v1/components/ecu1/data/vin").await;
-    assert!(
-        body.get("category").is_none(),
-        "single read must not carry category: {body}"
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // ReadValue (Table 85) has no `category` attribute — the per-resource
+        // read must not invent one.
+        let server = server_with("ecu1", StoreBackend::new("ecu1"), Some(ecu_store())).await;
+        let body = get_json(
+            &server,
+            &format!("{}/components/ecu1/data/vin", tree.base()),
+        )
+        .await;
+        assert!(
+            body.get("category").is_none(),
+            "single read must not carry category: {body}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -403,24 +442,31 @@ async fn single_read_does_not_carry_category() {
 
 #[tokio::test]
 async fn backend_param_categories_flow_through_list_and_categories() {
-    let server = server_with("app1", ParamBackend::new("app1"), None).await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server_with("app1", ParamBackend::new("app1"), None).await;
 
-    // data-categories enumerates both categories the backend produced.
-    let cats = get_json(&server, "/vehicle/v1/components/app1/data-categories").await;
-    let tokens: Vec<&str> = cats["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|i| i["item"].as_str())
-        .collect();
-    assert!(tokens.contains(&"identData"), "{tokens:?}");
-    assert!(tokens.contains(&"currentData"), "{tokens:?}");
+        // data-categories enumerates both categories the backend produced.
+        let cats = get_json(
+            &server,
+            &format!("{}/components/app1/data-categories", tree.base()),
+        )
+        .await;
+        let tokens: Vec<&str> = cats["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["item"].as_str())
+            .collect();
+        assert!(tokens.contains(&"identData"), "{tokens:?}");
+        assert!(tokens.contains(&"currentData"), "{tokens:?}");
 
-    // ?categories=identData keeps only the identification param.
-    let body = get_json(
-        &server,
-        "/vehicle/v1/components/app1/data?categories=identData",
-    )
-    .await;
-    assert_eq!(ids_in_list(&body), vec!["sw_version".to_string()]);
+        // ?categories=identData keeps only the identification param.
+        let body = get_json(
+            &server,
+            &format!("{}/components/app1/data?categories=identData", tree.base()),
+        )
+        .await;
+        assert_eq!(ids_in_list(&body), vec!["sw_version".to_string()]);
+    }
 }

@@ -9,8 +9,6 @@
 //!
 //! Mirrors the `TestServer` in-process pattern from `data_categories.rs`.
 
-#![cfg(feature = "legacy-tree")]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,7 +18,7 @@ use sovd_core::{
     LogSourceInfo, LogSourceKind,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 
 /// A backend that models THREE sources: two journals (`slog2`, `guest`) and a
 /// file (`host-boot`). `get_logs` echoes the requested `filter.source` back as
@@ -163,65 +161,86 @@ async fn get_json(server: &TestServer, path: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn logs_sources_lists_the_catalog() {
-    let server = server("host").await;
-    let body = get_json(&server, "/vehicle/v1/components/host/logs/sources").await;
-    let items = body["items"].as_array().expect("items");
-    assert_eq!(items.len(), 3, "three sources: {body}");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server("host").await;
+        let body = get_json(
+            &server,
+            &format!("{}/components/host/logs/sources", tree.base()),
+        )
+        .await;
+        let items = body["items"].as_array().expect("items");
+        assert_eq!(items.len(), 3, "three sources: {body}");
 
-    let slog2 = items.iter().find(|i| i["name"] == "slog2").expect("slog2");
-    assert_eq!(slog2["kind"], "journal");
-    assert_eq!(slog2["cursor"], false);
-    assert_eq!(
-        slog2["href"], "/vehicle/v1/components/host/logs/sources/slog2",
-        "href addresses the source: {slog2}"
-    );
-    // Empty emitters must be OMITTED from the wire.
-    assert!(
-        slog2.get("emitters").is_none(),
-        "empty emitters skipped: {slog2}"
-    );
+        let slog2 = items.iter().find(|i| i["name"] == "slog2").expect("slog2");
+        assert_eq!(slog2["kind"], "journal");
+        assert_eq!(slog2["cursor"], false);
+        assert_eq!(
+            slog2["href"],
+            format!("{}/components/host/logs/sources/slog2", tree.base()),
+            "href addresses the source: {slog2}"
+        );
+        // Empty emitters must be OMITTED from the wire.
+        assert!(
+            slog2.get("emitters").is_none(),
+            "empty emitters skipped: {slog2}"
+        );
 
-    let hb = items
-        .iter()
-        .find(|i| i["name"] == "host-boot")
-        .expect("host-boot");
-    assert_eq!(hb["kind"], "file");
-    assert_eq!(hb["cursor"], true);
+        let hb = items
+            .iter()
+            .find(|i| i["name"] == "host-boot")
+            .expect("host-boot");
+        assert_eq!(hb["kind"], "file");
+        assert_eq!(hb["cursor"], true);
+    }
 }
 
 #[tokio::test]
 async fn logs_sources_name_route_is_not_captured_by_log_id() {
-    // The 3-segment /logs/sources/{name} must reach get_source_logs and set
-    // filter.source = the path name — NOT be swallowed by /logs/{log_id}.
-    let server = server("host").await;
-    let body = get_json(
-        &server,
-        "/vehicle/v1/components/host/logs/sources/host-boot",
-    )
-    .await;
-    let msg = body["items"][0]["message"].as_str().unwrap_or("");
-    assert_eq!(
-        msg, "source=host-boot",
-        "per-source route must select the path source: {body}"
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // The 3-segment /logs/sources/{name} must reach get_source_logs and set
+        // filter.source = the path name — NOT be swallowed by /logs/{log_id}.
+        let server = server("host").await;
+        let body = get_json(
+            &server,
+            &format!("{}/components/host/logs/sources/host-boot", tree.base()),
+        )
+        .await;
+        let msg = body["items"][0]["message"].as_str().unwrap_or("");
+        assert_eq!(
+            msg, "source=host-boot",
+            "per-source route must select the path source: {body}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn bare_logs_picks_primary_journal_when_multi_source() {
-    // >1 source + no explicit ?source= → the PRIMARY (first Journal = slog2),
-    // never a cross-source merge.
-    let server = server("host").await;
-    let body = get_json(&server, "/vehicle/v1/components/host/logs").await;
-    let msg = body["items"][0]["message"].as_str().unwrap_or("");
-    assert_eq!(msg, "source=slog2", "bare /logs → primary journal: {body}");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // >1 source + no explicit ?source= → the PRIMARY (first Journal = slog2),
+        // never a cross-source merge.
+        let server = server("host").await;
+        let body = get_json(&server, &format!("{}/components/host/logs", tree.base())).await;
+        let msg = body["items"][0]["message"].as_str().unwrap_or("");
+        assert_eq!(msg, "source=slog2", "bare /logs → primary journal: {body}");
+    }
 }
 
 #[tokio::test]
 async fn explicit_source_query_still_honoured_on_bare_logs() {
-    // An explicit ?source= is authoritative — the primary rule only fills a
-    // MISSING source.
-    let server = server("host").await;
-    let body = get_json(&server, "/vehicle/v1/components/host/logs?source=guest").await;
-    let msg = body["items"][0]["message"].as_str().unwrap_or("");
-    assert_eq!(msg, "source=guest", "explicit source wins: {body}");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // An explicit ?source= is authoritative — the primary rule only fills a
+        // MISSING source.
+        let server = server("host").await;
+        let body = get_json(
+            &server,
+            &format!("{}/components/host/logs?source=guest", tree.base()),
+        )
+        .await;
+        let msg = body["items"][0]["message"].as_str().unwrap_or("");
+        assert_eq!(msg, "source=guest", "explicit source wins: {body}");
+    }
 }
