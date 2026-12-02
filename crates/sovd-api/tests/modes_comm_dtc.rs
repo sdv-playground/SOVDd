@@ -12,8 +12,6 @@
 //!
 //! Mirrors the `TestServer` in-process pattern from `data_write_nrc.rs`.
 
-#![cfg(feature = "legacy-tree")]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -25,7 +23,7 @@ use sovd_core::{
     ParameterInfo,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 
 // ---------------------------------------------------------------------------
 // Mock backend: tracks last-set comm-ctrl / dtcsetting state in-process,
@@ -158,68 +156,84 @@ async fn get(server: &TestServer, path: &str) -> reqwest::Response {
 
 #[tokio::test]
 async fn comm_ctrl_get_returns_default_and_supported() {
-    let server = server().await;
-    let resp = get(&server, "/vehicle/v1/components/ecu1/modes/comm-ctrl").await;
-    assert_eq!(resp.status().as_u16(), 200);
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["id"], "comm-ctrl", "id: {body}");
-    assert_eq!(body["value"], "enable-rx-tx", "default value: {body}");
-    let supported = body["supported"].as_array().expect("supported array");
-    assert_eq!(
-        supported.len(),
-        4,
-        "ECU-specific enum has 4 members: {body}"
-    );
-    assert!(
-        supported.iter().any(|v| v == "disable-rx-tx"),
-        "supported includes disable-rx-tx: {body}"
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
+        let resp = get(
+            &server,
+            &format!("{}/components/ecu1/modes/comm-ctrl", tree.base()),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["id"], "comm-ctrl", "id: {body}");
+        assert_eq!(body["value"], "enable-rx-tx", "default value: {body}");
+        let supported = body["supported"].as_array().expect("supported array");
+        assert_eq!(
+            supported.len(),
+            4,
+            "ECU-specific enum has 4 members: {body}"
+        );
+        assert!(
+            supported.iter().any(|v| v == "disable-rx-tx"),
+            "supported includes disable-rx-tx: {body}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn comm_ctrl_put_valid_then_get_reflects() {
-    let server = server().await;
-    let resp = put(
-        &server,
-        "/vehicle/v1/components/ecu1/modes/comm-ctrl",
-        serde_json::json!({"value": "disable-rx-tx"}),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 200, "valid PUT → 200");
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["id"], "comm-ctrl");
-    assert_eq!(
-        body["value"], "disable-rx-tx",
-        "PUT echoes new value: {body}"
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
+        let resp = put(
+            &server,
+            &format!("{}/components/ecu1/modes/comm-ctrl", tree.base()),
+            serde_json::json!({"value": "disable-rx-tx"}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200, "valid PUT → 200");
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["id"], "comm-ctrl");
+        assert_eq!(
+            body["value"], "disable-rx-tx",
+            "PUT echoes new value: {body}"
+        );
 
-    // GET reflects the last-set value.
-    let got: serde_json::Value = get(&server, "/vehicle/v1/components/ecu1/modes/comm-ctrl")
+        // GET reflects the last-set value.
+        let got: serde_json::Value = get(
+            &server,
+            &format!("{}/components/ecu1/modes/comm-ctrl", tree.base()),
+        )
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!(
-        got["value"], "disable-rx-tx",
-        "GET reflects last set: {got}"
-    );
+        assert_eq!(
+            got["value"], "disable-rx-tx",
+            "GET reflects last set: {got}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn comm_ctrl_put_unknown_value_is_400() {
-    let server = server().await;
-    let resp = put(
-        &server,
-        "/vehicle/v1/components/ecu1/modes/comm-ctrl",
-        serde_json::json!({"value": "turbo"}),
-    )
-    .await;
-    assert_eq!(
-        resp.status().as_u16(),
-        400,
-        "unknown comm-ctrl value → 400, got {}",
-        resp.status()
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
+        let resp = put(
+            &server,
+            &format!("{}/components/ecu1/modes/comm-ctrl", tree.base()),
+            serde_json::json!({"value": "turbo"}),
+        )
+        .await;
+        assert_eq!(
+            resp.status().as_u16(),
+            400,
+            "unknown comm-ctrl value → 400, got {}",
+            resp.status()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -228,61 +242,77 @@ async fn comm_ctrl_put_unknown_value_is_400() {
 
 #[tokio::test]
 async fn dtcsetting_get_returns_default() {
-    let server = server().await;
-    let resp = get(&server, "/vehicle/v1/components/ecu1/modes/dtcsetting").await;
-    assert_eq!(resp.status().as_u16(), 200);
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["id"], "dtcsetting", "id: {body}");
-    assert_eq!(body["value"], "on", "default value: {body}");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
+        let resp = get(
+            &server,
+            &format!("{}/components/ecu1/modes/dtcsetting", tree.base()),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["id"], "dtcsetting", "id: {body}");
+        assert_eq!(body["value"], "on", "default value: {body}");
+    }
 }
 
 #[tokio::test]
 async fn dtcsetting_put_off_then_on() {
-    let server = server().await;
-    let resp = put(
-        &server,
-        "/vehicle/v1/components/ecu1/modes/dtcsetting",
-        serde_json::json!({"value": "off"}),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 200, "PUT off → 200");
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["value"], "off", "PUT off echoes: {body}");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
+        let resp = put(
+            &server,
+            &format!("{}/components/ecu1/modes/dtcsetting", tree.base()),
+            serde_json::json!({"value": "off"}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200, "PUT off → 200");
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["value"], "off", "PUT off echoes: {body}");
 
-    let got: serde_json::Value = get(&server, "/vehicle/v1/components/ecu1/modes/dtcsetting")
+        let got: serde_json::Value = get(
+            &server,
+            &format!("{}/components/ecu1/modes/dtcsetting", tree.base()),
+        )
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!(got["value"], "off", "GET reflects off: {got}");
+        assert_eq!(got["value"], "off", "GET reflects off: {got}");
 
-    // Flip back on.
-    let resp = put(
-        &server,
-        "/vehicle/v1/components/ecu1/modes/dtcsetting",
-        serde_json::json!({"value": "on"}),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 200);
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["value"], "on", "PUT on echoes: {body}");
+        // Flip back on.
+        let resp = put(
+            &server,
+            &format!("{}/components/ecu1/modes/dtcsetting", tree.base()),
+            serde_json::json!({"value": "on"}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["value"], "on", "PUT on echoes: {body}");
+    }
 }
 
 #[tokio::test]
 async fn dtcsetting_put_unknown_value_is_400() {
-    let server = server().await;
-    let resp = put(
-        &server,
-        "/vehicle/v1/components/ecu1/modes/dtcsetting",
-        serde_json::json!({"value": "disabled"}),
-    )
-    .await;
-    assert_eq!(
-        resp.status().as_u16(),
-        400,
-        "unknown dtcsetting value → 400, got {}",
-        resp.status()
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
+        let resp = put(
+            &server,
+            &format!("{}/components/ecu1/modes/dtcsetting", tree.base()),
+            serde_json::json!({"value": "disabled"}),
+        )
+        .await;
+        assert_eq!(
+            resp.status().as_u16(),
+            400,
+            "unknown dtcsetting value → 400, got {}",
+            resp.status()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -291,18 +321,24 @@ async fn dtcsetting_put_unknown_value_is_400() {
 
 #[tokio::test]
 async fn old_route_names_are_404() {
-    let server = server().await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = server().await;
 
-    for path in [
-        "/vehicle/v1/components/ecu1/modes/communication-control",
-        "/vehicle/v1/components/ecu1/modes/dtc-setting",
-    ] {
-        let resp = get(&server, path).await;
-        assert_eq!(
-            resp.status().as_u16(),
-            404,
-            "old route {path} must be gone (404), got {}",
-            resp.status()
-        );
+        for path in [
+            &format!(
+                "{}/components/ecu1/modes/communication-control",
+                tree.base()
+            ),
+            &format!("{}/components/ecu1/modes/dtc-setting", tree.base()),
+        ] {
+            let resp = get(&server, path).await;
+            assert_eq!(
+                resp.status().as_u16(),
+                404,
+                "old route {path} must be gone (404), got {}",
+                resp.status()
+            );
+        }
     }
 }

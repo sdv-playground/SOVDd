@@ -163,7 +163,6 @@ pub async fn download(
 }
 
 #[cfg(test)]
-#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{
@@ -193,7 +192,7 @@ mod tests {
                     name: "vm1".into(),
                     entity_type: "component".into(),
                     description: None,
-                    href: Tree::Legacy.component("vm1"),
+                    href: "/vehicle/v1/components/vm1".into(),
                     status: Some("online".into()),
                 },
                 caps,
@@ -270,70 +269,75 @@ mod tests {
 
     #[tokio::test]
     async fn categories_then_items_then_download() {
-        let st = state();
-        let cats = list_categories(
-            State(st.clone()),
-            Extension(Tree::Legacy),
-            Path("vm1".into()),
-        )
-        .await
-        .expect("categories")
-        .0;
-        assert_eq!(cats.items.len(), 1);
-        assert_eq!(cats.items[0].id, "logs");
-        assert!(cats.items[0].href.ends_with("/bulk-data/logs"));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let st = state();
+            let cats = list_categories(State(st.clone()), Extension(tree), Path("vm1".into()))
+                .await
+                .expect("categories")
+                .0;
+            assert_eq!(cats.items.len(), 1);
+            assert_eq!(cats.items[0].id, "logs");
+            assert!(cats.items[0].href.ends_with("/bulk-data/logs"));
 
-        let items = list_items(
-            State(st.clone()),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "logs".into())),
-            Query(ItemsQuery::default()),
-        )
-        .await
-        .expect("items")
-        .0;
-        assert_eq!(items.items.len(), 1);
-        assert_eq!(items.items[0].id, "svc");
-        assert_eq!(items.items[0].size, 5);
-        assert!(items.items[0].href.ends_with("/bulk-data/logs/svc"));
-
-        let resp = download(State(st), Path(("vm1".into(), "logs".into(), "svc".into())))
+            let items = list_items(
+                State(st.clone()),
+                Extension(tree),
+                Path(("vm1".into(), "logs".into())),
+                Query(ItemsQuery::default()),
+            )
             .await
-            .expect("download")
-            .into_response();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers().get(header::CONTENT_TYPE).unwrap(),
-            "text/plain"
-        );
+            .expect("items")
+            .0;
+            assert_eq!(items.items.len(), 1);
+            assert_eq!(items.items[0].id, "svc");
+            assert_eq!(items.items[0].size, 5);
+            assert!(items.items[0].href.ends_with("/bulk-data/logs/svc"));
+
+            let resp = download(State(st), Path(("vm1".into(), "logs".into(), "svc".into())))
+                .await
+                .expect("download")
+                .into_response();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/plain"
+            );
+        }
     }
 
     #[tokio::test]
     async fn unknown_category_is_404() {
-        let st = state();
-        let err = list_items(
-            State(st),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "nope".into())),
-            Query(ItemsQuery::default()),
-        )
-        .await
-        .expect_err("unknown category");
-        assert!(matches!(err, ApiError::NotFound(_)), "got {err:?}");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let st = state();
+            let err = list_items(
+                State(st),
+                Extension(tree),
+                Path(("vm1".into(), "nope".into())),
+                Query(ItemsQuery::default()),
+            )
+            .await
+            .expect_err("unknown category");
+            assert!(matches!(err, ApiError::NotFound(_)), "got {err:?}");
+        }
     }
 
     #[tokio::test]
     async fn bulk_data_uncapable_component_is_501() {
-        // The default backend (no bulk_data cap) must 501 on the collection.
-        let mut b: HashMap<String, Arc<dyn DiagnosticBackend>> = HashMap::new();
-        // reuse BulkBackend but flip the cap off
-        let mut be = BulkBackend::new();
-        be.caps.bulk_data = false;
-        b.insert("vm1".into(), Arc::new(be));
-        let st = AppState::new(b);
-        let err = list_categories(State(st), Extension(Tree::Legacy), Path("vm1".into()))
-            .await
-            .expect_err("no bulk-data cap");
-        assert!(matches!(err, ApiError::NotImplemented(_)), "got {err:?}");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            // The default backend (no bulk_data cap) must 501 on the collection.
+            let mut b: HashMap<String, Arc<dyn DiagnosticBackend>> = HashMap::new();
+            // reuse BulkBackend but flip the cap off
+            let mut be = BulkBackend::new();
+            be.caps.bulk_data = false;
+            b.insert("vm1".into(), Arc::new(be));
+            let st = AppState::new(b);
+            let err = list_categories(State(st), Extension(tree), Path("vm1".into()))
+                .await
+                .expect_err("no bulk-data cap");
+            assert!(matches!(err, ApiError::NotImplemented(_)), "got {err:?}");
+        }
     }
 }

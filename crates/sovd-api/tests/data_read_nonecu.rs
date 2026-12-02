@@ -5,12 +5,10 @@
 //!
 //! Mirrors the in-process `TestServer` pattern from `data_write_nrc.rs`.
 
-#![cfg(feature = "legacy-tree")]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 use sovd_client::testing::TestServer;
 use sovd_conv::types::DataType;
 use sovd_conv::{DidDefinition, DidStore};
@@ -96,27 +94,30 @@ async fn read_on_non_ecu_entity_is_404_not_501() {
         .await
         .expect("test server");
 
-    let url = format!(
-        "{}/vehicle/v1/components/gw/data/custom_counter",
-        server.base_url()
-    );
-    let resp = reqwest::Client::new().get(url).send().await.expect("get");
+    for tree in Tree::ALL {
+        let url = format!(
+            "{}{}/components/gw/data/custom_counter",
+            server.base_url(),
+            tree.base()
+        );
+        let resp = reqwest::Client::new().get(url).send().await.expect("get");
 
-    // The regression we're guarding: this used to be 501 sovd-server-misconfigured.
-    assert_eq!(
-        resp.status().as_u16(),
-        404,
-        "a DID read on a raw-less (non-ECU) entity must be 404, not 501"
-    );
+        // The regression we're guarding: this used to be 501 sovd-server-misconfigured.
+        assert_eq!(
+            resp.status().as_u16(),
+            404,
+            "{tree:?}: a DID read on a raw-less (non-ECU) entity must be 404, not 501"
+        );
 
-    let body: serde_json::Value = resp.json().await.expect("error body json");
-    assert_ne!(
-        body["error_code"], "sovd-server-misconfigured",
-        "must not surface as a server-misconfigured error: {body}"
-    );
-    let msg = body["message"].as_str().unwrap_or_default();
-    assert!(
-        msg.contains("sub-entity"),
-        "the 404 should point at the owning child sub-entity: {body}"
-    );
+        let body: serde_json::Value = resp.json().await.expect("error body json");
+        assert_ne!(
+            body["error_code"], "sovd-server-misconfigured",
+            "{tree:?}: must not surface as a server-misconfigured error: {body}"
+        );
+        let msg = body["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("sub-entity"),
+            "{tree:?}: the 404 should point at the owning child sub-entity: {body}"
+        );
+    }
 }

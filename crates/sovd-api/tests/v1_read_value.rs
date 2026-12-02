@@ -209,11 +209,14 @@ async fn the_legacy_tree_keeps_the_did_response() {
     }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_client_reads_the_value_on_either_tree() {
     let server = server().await;
-    for dialect in [sovd_client::Dialect::Legacy, sovd_client::Dialect::V1] {
+    for dialect in [
+        sovd_client::Dialect::V1,
+        #[cfg(feature = "legacy-tree")]
+        sovd_client::Dialect::Legacy,
+    ] {
         let client = sovd_client::SovdClient::new(&server.base_url())
             .expect("client")
             .with_dialect(dialect)

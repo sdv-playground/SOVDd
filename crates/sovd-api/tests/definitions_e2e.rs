@@ -12,14 +12,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sovd_client::testing::TestServer;
-#[cfg(feature = "legacy-tree")]
 use sovd_conv::DidStore;
 use sovd_core::{
     BackendError, BackendResult, Capabilities, DataValue, DiagnosticBackend, EntityInfo,
     FaultFilter, FaultsResult, OperationExecution, OperationInfo, ParameterInfo,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
+use sovd_client::DataResponse;
+use sovd_client::{Dialect, SovdClient};
 
 // =============================================================================
 // Mock Backend
@@ -127,7 +128,6 @@ async fn create_test_server() -> TestServer {
         .expect("Failed to start test server")
 }
 
-#[cfg(feature = "legacy-tree")]
 async fn create_test_server_with_store(did_store: Arc<DidStore>) -> TestServer {
     let backend = Arc::new(MockBackend::new("example_ecu"));
     let mut backends = HashMap::new();
@@ -142,6 +142,31 @@ async fn create_test_server_with_store(did_store: Arc<DidStore>) -> TestServer {
     TestServer::start(router)
         .await
         .expect("Failed to start test server")
+}
+
+/// A client of `server` speaking `tree`'s dialect.
+async fn client_on(server: &TestServer, tree: Tree) -> SovdClient {
+    let dialect = match tree {
+        Tree::V1 => Dialect::V1,
+        #[cfg(feature = "legacy-tree")]
+        Tree::Legacy => Dialect::Legacy,
+    };
+    SovdClient::new(&server.base_url())
+        .expect("client")
+        .with_dialect(dialect)
+        .await
+        .expect("dialect")
+}
+
+/// A `/v1` data read is an ISO 17978-3 `ReadValue` (`{"id", "data"}`): it
+/// carries the value and none of the legacy `DidResponse` members.
+fn assert_read_value_only(response: &DataResponse) {
+    assert_eq!(response.did, None, "{response:?}");
+    assert_eq!(response.unit, None, "{response:?}");
+    assert_eq!(response.raw, None, "{response:?}");
+    assert_eq!(response.length, None, "{response:?}");
+    assert_eq!(response.converted, None, "{response:?}");
+    assert_eq!(response.timestamp, None, "{response:?}");
 }
 
 // =============================================================================
@@ -275,14 +300,15 @@ dids:
 // Data Read Tests with Conversion
 // =============================================================================
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_data_with_conversion() {
-    let server = create_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    // Upload definitions
-    let yaml = r#"
+        // Upload definitions
+        let yaml = r#"
 dids:
   0xF405:
     name: Coolant Temperature
@@ -291,38 +317,54 @@ dids:
     offset: -40.0
     unit: °C
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    // Read data - should be converted
-    let response = client.read_data("example_ecu", "F405").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F405"));
-    assert_eq!(response.value, 92); // 132 - 40 = 92
-    assert_eq!(response.unit.as_deref(), Some("°C"));
-    assert_eq!(response.raw.as_deref(), Some("84")); // 132 in hex
-    assert_eq!(response.converted, Some(true));
+        // Read data - should be converted
+        let response = client.read_data("example_ecu", "F405").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F405"));
+                assert_eq!(response.unit.as_deref(), Some("°C"));
+                assert_eq!(response.raw.as_deref(), Some("84")); // 132 in hex
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+        assert_eq!(response.value, 92); // 132 - 40 = 92
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_data_without_conversion() {
-    let server = create_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    // Read data without uploading definitions - should return raw
-    let response = client.read_data("example_ecu", "F405").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F405"));
-    assert_eq!(response.value, "84"); // Raw hex
-    assert_eq!(response.converted, Some(false));
+        // Read data without uploading definitions - should return raw
+        let response = client.read_data("example_ecu", "F405").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F405"));
+                assert_eq!(response.converted, Some(false));
+            }
+        }
+        assert_eq!(response.value, "84"); // Raw hex
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_data_raw_mode() {
-    let server = create_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    // Upload definitions
-    let yaml = r#"
+        // Upload definitions
+        let yaml = r#"
 dids:
   0xF405:
     name: Coolant Temperature
@@ -330,22 +372,30 @@ dids:
     scale: 1.0
     offset: -40.0
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    // Read with raw=true - should skip conversion
-    let response = client.read_data_raw("example_ecu", "F405").await.unwrap();
-    assert_eq!(response.value, "84"); // Raw hex despite conversion being registered
-    assert_eq!(response.converted, Some(false));
+        // Read with raw=true - should skip conversion
+        let response = client.read_data_raw("example_ecu", "F405").await.unwrap();
+        assert_eq!(response.value, "84"); // Raw hex despite conversion being registered
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.converted, Some(false));
+            }
+        }
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_rpm_with_scale() {
-    let server = create_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    // Upload definitions
-    let yaml = r#"
+        // Upload definitions
+        let yaml = r#"
 dids:
   0xF40C:
     name: Engine RPM
@@ -353,44 +403,60 @@ dids:
     scale: 0.25
     unit: rpm
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    // Read data
-    let response = client.read_data("example_ecu", "F40C").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F40C"));
-    assert_eq!(response.value, 1800); // 7200 * 0.25 = 1800
-    assert_eq!(response.unit.as_deref(), Some("rpm"));
+        // Read data
+        let response = client.read_data("example_ecu", "F40C").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F40C"));
+                assert_eq!(response.unit.as_deref(), Some("rpm"));
+            }
+        }
+        assert_eq!(response.value, 1800); // 7200 * 0.25 = 1800
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_preloaded_did_store() {
-    // Create DidStore with pre-loaded definitions
-    let did_store = Arc::new(DidStore::new());
-    did_store.register(
-        0xF405,
-        sovd_conv::DidDefinition::scaled(sovd_conv::DataType::Uint8, 1.0, -40.0)
-            .with_name("Coolant Temperature")
-            .with_unit("°C"),
-    );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        // Create DidStore with pre-loaded definitions
+        let did_store = Arc::new(DidStore::new());
+        did_store.register(
+            0xF405,
+            sovd_conv::DidDefinition::scaled(sovd_conv::DataType::Uint8, 1.0, -40.0)
+                .with_name("Coolant Temperature")
+                .with_unit("°C"),
+        );
 
-    let server = create_test_server_with_store(did_store).await;
-    let client = &server.client;
+        let server = create_test_server_with_store(did_store).await;
+        let client = &client_on(&server, tree).await;
 
-    // Read data - should use preloaded definition
-    let response = client.read_data("example_ecu", "F405").await.unwrap();
-    assert_eq!(response.value, 92);
-    assert_eq!(response.converted, Some(true));
+        // Read data - should use preloaded definition
+        let response = client.read_data("example_ecu", "F405").await.unwrap();
+        assert_eq!(response.value, 92);
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_list_parameters_shows_registered_dids() {
-    let server = create_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    // Upload definitions
-    let yaml = r#"
+        // Upload definitions
+        let yaml = r#"
 dids:
   0xF405:
     name: Coolant Temperature
@@ -402,15 +468,16 @@ dids:
     type: uint16
     unit: rpm
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    // List parameters
-    let params = client.list_parameters("example_ecu").await.unwrap();
-    assert_eq!(params.count, 2);
+        // List parameters
+        let params = client.list_parameters("example_ecu").await.unwrap();
+        assert_eq!(params.count, 2, "{tree:?}");
 
-    // Should be sorted by DID
-    assert_eq!(params.items[0].did, "F405");
-    assert_eq!(params.items[1].did, "F40C");
+        // Should be sorted by DID
+        assert_eq!(params.items[0].did, "F405", "{tree:?}");
+        assert_eq!(params.items[1].did, "F40C", "{tree:?}");
+    }
 }
 
 // =============================================================================
@@ -547,34 +614,43 @@ async fn create_advanced_test_server() -> TestServer {
         .expect("Failed to start test server")
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_string_type() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF190:
     name: VIN
     type: string
     length: 17
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F190").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F190"));
-    assert_eq!(response.value, "WF0XXXGCDX1234567");
-    assert_eq!(response.converted, Some(true));
+        let response = client.read_data("adv_ecu", "F190").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F190"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+        assert_eq!(response.value, "WF0XXXGCDX1234567");
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_enum_type() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF404:
     name: Gear Position
@@ -586,22 +662,30 @@ dids:
       3: D
       4: S
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F404").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F404"));
-    assert_eq!(response.value["value"], 3);
-    assert_eq!(response.value["label"], "D");
-    assert_eq!(response.converted, Some(true));
+        let response = client.read_data("adv_ecu", "F404").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F404"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+        assert_eq!(response.value["value"], 3);
+        assert_eq!(response.value["label"], "D");
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_bitfield_type() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF410:
     name: Engine Status
@@ -614,23 +698,31 @@ dids:
       - name: check_engine
         bit: 7
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F410").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F410"));
-    assert_eq!(response.value["engine_running"], true);
-    assert_eq!(response.value["ac_on"], false);
-    assert_eq!(response.value["check_engine"], true);
-    assert_eq!(response.converted, Some(true));
+        let response = client.read_data("adv_ecu", "F410").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F410"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+        assert_eq!(response.value["engine_running"], true);
+        assert_eq!(response.value["ac_on"], false);
+        assert_eq!(response.value["check_engine"], true);
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_labeled_array_type() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF421:
     name: Wheel Speeds
@@ -640,26 +732,34 @@ dids:
     array: 4
     labels: [FL, FR, RL, RR]
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F421").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F421"));
-    assert_eq!(response.unit.as_deref(), Some("km/h"));
-    // Values: FL=100, FR=100.5, RL=99.8, RR=100.2
-    assert_eq!(response.value["FL"], 100);
-    assert_eq!(response.value["FR"], 100.5);
-    assert_eq!(response.value["RL"], 99.8);
-    assert_eq!(response.value["RR"], 100.2);
-    assert_eq!(response.converted, Some(true));
+        let response = client.read_data("adv_ecu", "F421").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F421"));
+                assert_eq!(response.unit.as_deref(), Some("km/h"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+        // Values: FL=100, FR=100.5, RL=99.8, RR=100.2
+        assert_eq!(response.value["FL"], 100);
+        assert_eq!(response.value["FR"], 100.5);
+        assert_eq!(response.value["RL"], 99.8);
+        assert_eq!(response.value["RR"], 100.2);
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_2d_map_with_axes() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF500:
     name: Fuel Map
@@ -678,32 +778,40 @@ dids:
         unit: "%"
         breakpoints: [0, 50]
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F500").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F500"));
-    assert_eq!(response.unit.as_deref(), Some("ms"));
+        let response = client.read_data("adv_ecu", "F500").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F500"));
+                assert_eq!(response.unit.as_deref(), Some("ms"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
 
-    // Values: [[1.0, 1.1], [1.2, 1.3]]
-    let values = &response.value["values"];
-    assert_eq!(values[0][0], 1);
-    assert_eq!(values[0][1], 1.1);
-    assert_eq!(values[1][0], 1.2);
-    assert_eq!(values[1][1], 1.3);
+        // Values: [[1.0, 1.1], [1.2, 1.3]]
+        let values = &response.value["values"];
+        assert_eq!(values[0][0], 1);
+        assert_eq!(values[0][1], 1.1);
+        assert_eq!(values[1][0], 1.2);
+        assert_eq!(values[1][1], 1.3);
 
-    // Axis metadata
-    assert_eq!(response.value["row_axis"]["name"], "RPM");
-    assert_eq!(response.value["col_axis"]["name"], "Load");
-    assert_eq!(response.converted, Some(true));
+        // Axis metadata
+        assert_eq!(response.value["row_axis"]["name"], "RPM");
+        assert_eq!(response.value["col_axis"]["name"], "Load");
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_little_endian_byte_order() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF440:
     name: Odometer
@@ -712,23 +820,31 @@ dids:
     scale: 0.1
     unit: km
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F440").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F440"));
-    assert_eq!(response.unit.as_deref(), Some("km"));
-    // Raw LE bytes [0x87, 0xD6, 0x12, 0x00] = 1234567, * 0.1 = 123456.7
-    assert_eq!(response.value, 123456.7);
-    assert_eq!(response.converted, Some(true));
+        let response = client.read_data("adv_ecu", "F440").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F440"));
+                assert_eq!(response.unit.as_deref(), Some("km"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
+        // Raw LE bytes [0x87, 0xD6, 0x12, 0x00] = 1234567, * 0.1 = 123456.7
+        assert_eq!(response.value, 123456.7);
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_histogram_type() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF600:
     name: RPM Histogram
@@ -740,25 +856,31 @@ dids:
       axis_name: RPM
       axis_unit: rpm
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F600").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F600"));
-    assert_eq!(response.unit.as_deref(), Some("seconds"));
+        let response = client.read_data("adv_ecu", "F600").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F600"));
+                assert_eq!(response.unit.as_deref(), Some("seconds"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
 
-    // Counts should be [100, 200, 300]
-    let counts = response.value["counts"].as_array().unwrap();
-    assert_eq!(counts[0], 100);
-    assert_eq!(counts[1], 200);
-    assert_eq!(counts[2], 300);
+        // Counts should be [100, 200, 300]
+        let counts = response.value["counts"].as_array().unwrap();
+        assert_eq!(counts[0], 100);
+        assert_eq!(counts[1], 200);
+        assert_eq!(counts[2], 300);
 
-    // Labels
-    let labels = response.value["labels"].as_array().unwrap();
-    assert_eq!(labels[0], "idle");
-    assert_eq!(labels[1], "low");
-    assert_eq!(labels[2], "cruise");
-
-    assert_eq!(response.converted, Some(true));
+        // Labels
+        let labels = response.value["labels"].as_array().unwrap();
+        assert_eq!(labels[0], "idle");
+        assert_eq!(labels[1], "low");
+        assert_eq!(labels[2], "cruise");
+    }
 }
 
 #[tokio::test]
@@ -868,13 +990,14 @@ dids:
     assert_eq!(defs.meta.as_ref().unwrap()["version"], "1.0");
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_multi_bit_bitfield() {
-    let server = create_advanced_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_advanced_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    let yaml = r#"
+        let yaml = r#"
 dids:
   0xF414:
     name: Transmission Status
@@ -893,42 +1016,50 @@ dids:
         bit: 8
         width: 4
 "#;
-    client.upload_definitions(yaml).await.unwrap();
+        client.upload_definitions(yaml).await.unwrap();
 
-    let response = client.read_data("adv_ecu", "F414").await.unwrap();
-    assert_eq!(response.did.as_deref(), Some("F414"));
+        let response = client.read_data("adv_ecu", "F414").await.unwrap();
+        match tree {
+            Tree::V1 => assert_read_value_only(&response),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => {
+                assert_eq!(response.did.as_deref(), Some("F414"));
+                assert_eq!(response.converted, Some(true));
+            }
+        }
 
-    // 0x55 = 0b01010101: TQ=1, shift=0, sport=1, gear=5
-    // 0x06 = 0b00000110: req_gear=6
-    assert_eq!(response.value["torque_converter_locked"], true);
-    assert_eq!(response.value["shift_in_progress"], false);
-    assert_eq!(response.value["sport_mode"], true);
-    assert_eq!(response.value["current_gear"], 5);
-    assert_eq!(response.value["requested_gear"], 6);
-    assert_eq!(response.converted, Some(true));
+        // 0x55 = 0b01010101: TQ=1, shift=0, sport=1, gear=5
+        // 0x06 = 0b00000110: req_gear=6
+        assert_eq!(response.value["torque_converter_locked"], true);
+        assert_eq!(response.value["shift_in_progress"], false);
+        assert_eq!(response.value["sport_mode"], true);
+        assert_eq!(response.value["current_gear"], 5);
+        assert_eq!(response.value["requested_gear"], 6);
+    }
 }
 
 // =============================================================================
 // Full Workflow Test
 // =============================================================================
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_full_workflow_with_client() {
-    let server = create_test_server().await;
-    let client = &server.client;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let server = create_test_server().await;
+        let client = &client_on(&server, tree).await;
 
-    // 1. Health check
-    let health = client.health().await.unwrap();
-    assert_eq!(health, "OK");
+        // 1. Health check
+        let health = client.health().await.unwrap();
+        assert_eq!(health, "OK");
 
-    // 2. List components
-    let components = client.list_components().await.unwrap();
-    assert_eq!(components.len(), 1);
-    assert_eq!(components[0].id, "example_ecu");
+        // 2. List components
+        let components = client.list_components().await.unwrap();
+        assert_eq!(components.len(), 1);
+        assert_eq!(components[0].id, "example_ecu");
 
-    // 3. Upload definitions
-    let yaml = r#"
+        // 3. Upload definitions
+        let yaml = r#"
 dids:
   0xF405:
     name: Coolant Temperature
@@ -941,36 +1072,42 @@ dids:
     type: string
     length: 17
 "#;
-    let upload_result = client.upload_definitions(yaml).await.unwrap();
-    assert_eq!(upload_result.loaded, 2);
+        let upload_result = client.upload_definitions(yaml).await.unwrap();
+        assert_eq!(upload_result.loaded, 2);
 
-    // 4. List parameters
-    let params = client.list_parameters("example_ecu").await.unwrap();
-    assert_eq!(params.count, 2);
+        // 4. List parameters
+        let params = client.list_parameters("example_ecu").await.unwrap();
+        assert_eq!(params.count, 2);
 
-    // 5. Read converted data
-    let temp = client.read_data("example_ecu", "F405").await.unwrap();
-    assert_eq!(temp.value, 92); // 132 - 40
+        // 5. Read converted data
+        let temp = client.read_data("example_ecu", "F405").await.unwrap();
+        assert_eq!(temp.value, 92); // 132 - 40
 
-    // 6. Read VIN
-    let vin = client.read_data("example_ecu", "F190").await.unwrap();
-    assert_eq!(vin.value, "WF0XXXGCDX1234567");
+        // 6. Read VIN
+        let vin = client.read_data("example_ecu", "F190").await.unwrap();
+        assert_eq!(vin.value, "WF0XXXGCDX1234567");
 
-    // 7. Read with raw mode
-    let raw = client.read_data_raw("example_ecu", "F405").await.unwrap();
-    assert_eq!(raw.converted, Some(false));
+        // 7. Read with raw mode
+        let raw = client.read_data_raw("example_ecu", "F405").await.unwrap();
+        match tree {
+            // A `/v1` read is a `ReadValue`: raw mode answers the hex string as the value.
+            Tree::V1 => assert_eq!(raw.value, "84"),
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => assert_eq!(raw.converted, Some(false)),
+        }
 
-    // 8. Get definition
-    let def = client.get_definition("F405").await.unwrap();
-    assert_eq!(def.name.as_deref(), Some("Coolant Temperature"));
+        // 8. Get definition
+        let def = client.get_definition("F405").await.unwrap();
+        assert_eq!(def.name.as_deref(), Some("Coolant Temperature"));
 
-    // 9. Delete definition
-    client.delete_definition("F405").await.unwrap();
-    let defs = client.list_definitions().await.unwrap();
-    assert_eq!(defs.count, 1);
+        // 9. Delete definition
+        client.delete_definition("F405").await.unwrap();
+        let defs = client.list_definitions().await.unwrap();
+        assert_eq!(defs.count, 1);
 
-    // 10. Clear all
-    client.clear_definitions().await.unwrap();
-    let defs = client.list_definitions().await.unwrap();
-    assert_eq!(defs.count, 0);
+        // 10. Clear all
+        client.clear_definitions().await.unwrap();
+        let defs = client.list_definitions().await.unwrap();
+        assert_eq!(defs.count, 0);
+    }
 }

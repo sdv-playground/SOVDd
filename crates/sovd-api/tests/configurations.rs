@@ -14,8 +14,6 @@
 //!
 //! Same in-process `TestServer` pattern as `data_categories.rs`.
 
-#![cfg(feature = "legacy-tree")]
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +24,7 @@ use sovd_core::{
     EntityInfo, FaultFilter, FaultsResult, OperationExecution, OperationInfo, ParameterInfo,
 };
 
-use sovd_api::{create_router, AppState};
+use sovd_api::{create_router, AppState, Tree};
 
 /// The bulk configuration's payload, echoed back by `read_bulk_configuration`.
 const MODEL_BYTES: &[u8] = b"\x4D\x61\x79\x20\x74\x68\x65\x20\x66\x6F\x72\x63\x65";
@@ -240,17 +238,30 @@ fn http() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-fn url(server: &TestServer, path: &str) -> String {
-    format!("{}/vehicle/v1/components/alk{}", server.base_url(), path)
+fn url(server: &TestServer, tree: Tree, path: &str) -> String {
+    format!(
+        "{}{}/components/alk{}",
+        server.base_url(),
+        tree.base(),
+        path
+    )
 }
 
-async fn get(server: &TestServer, path: &str) -> reqwest::Response {
-    http().get(url(server, path)).send().await.expect("get")
+async fn get(server: &TestServer, tree: Tree, path: &str) -> reqwest::Response {
+    http()
+        .get(url(server, tree, path))
+        .send()
+        .await
+        .expect("get")
 }
 
-async fn get_json(server: &TestServer, path: &str) -> serde_json::Value {
-    let resp = get(server, path).await;
-    assert_eq!(resp.status(), reqwest::StatusCode::OK, "GET {path}");
+async fn get_json(server: &TestServer, tree: Tree, path: &str) -> serde_json::Value {
+    let resp = get(server, tree, path).await;
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "{tree:?}: GET {path}"
+    );
     resp.json().await.expect("json")
 }
 
@@ -264,44 +275,50 @@ fn calls(backend: &ConfigBackend) -> Vec<String> {
 
 #[tokio::test]
 async fn list_omits_schema_by_default() {
-    let (server, _backend) = server(true).await;
-    let body = get_json(&server, "/configurations").await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let body = get_json(&server, tree, "/configurations").await;
 
-    // Table 143: `schema` is conditional on include-schema=true.
-    assert!(body.get("schema").is_none(), "unexpected schema: {body}");
+        // Table 143: `schema` is conditional on include-schema=true.
+        assert!(body.get("schema").is_none(), "unexpected schema: {body}");
 
-    let items = body["items"].as_array().expect("items array");
-    assert_eq!(items.len(), 4);
+        let items = body["items"].as_array().expect("items array");
+        assert_eq!(items.len(), 4);
 
-    // Table 144: version/content_type are present for bulk, absent for parameter.
-    let bulk = &items[0];
-    assert_eq!(bulk["id"], "ObjectRecognitionModel");
-    assert_eq!(bulk["type"], "bulk");
-    assert_eq!(bulk["version"], "1.45.2107");
-    assert_eq!(bulk["content_type"], "application/octet-stream");
+        // Table 144: version/content_type are present for bulk, absent for parameter.
+        let bulk = &items[0];
+        assert_eq!(bulk["id"], "ObjectRecognitionModel");
+        assert_eq!(bulk["type"], "bulk");
+        assert_eq!(bulk["version"], "1.45.2107");
+        assert_eq!(bulk["content_type"], "application/octet-stream");
 
-    let parameter = &items[1];
-    assert_eq!(parameter["id"], "ALKConfig");
-    assert_eq!(parameter["type"], "parameter");
-    assert!(parameter.get("version").is_none());
-    assert!(parameter.get("content_type").is_none());
-    assert!(parameter.get("translation_id").is_none());
+        let parameter = &items[1];
+        assert_eq!(parameter["id"], "ALKConfig");
+        assert_eq!(parameter["type"], "parameter");
+        assert!(parameter.get("version").is_none());
+        assert!(parameter.get("content_type").is_none());
+        assert!(parameter.get("translation_id").is_none());
+    }
 }
 
 #[tokio::test]
 async fn list_includes_schema_on_request() {
-    let (server, _backend) = server(true).await;
-    let body = get_json(&server, "/configurations?include-schema=true").await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let body = get_json(&server, tree, "/configurations?include-schema=true").await;
 
-    let schema = &body["schema"];
-    assert_eq!(schema["type"], "object");
-    assert_eq!(schema["required"][0], "items");
-    assert_eq!(schema["properties"]["items"]["type"], "array");
-    let item_props = &schema["properties"]["items"]["items"]["properties"];
-    assert_eq!(item_props["type"]["enum"][0], "bulk");
-    assert_eq!(item_props["type"]["enum"][1], "parameter");
-    // The items themselves are still there alongside the schema.
-    assert_eq!(body["items"].as_array().expect("items").len(), 4);
+        let schema = &body["schema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["required"][0], "items");
+        assert_eq!(schema["properties"]["items"]["type"], "array");
+        let item_props = &schema["properties"]["items"]["items"]["properties"];
+        assert_eq!(item_props["type"]["enum"][0], "bulk");
+        assert_eq!(item_props["type"]["enum"][1], "parameter");
+        // The items themselves are still there alongside the schema.
+        assert_eq!(body["items"].as_array().expect("items").len(), 4);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -310,75 +327,95 @@ async fn list_includes_schema_on_request() {
 
 #[tokio::test]
 async fn read_parameter_configuration() {
-    let (server, _backend) = server(true).await;
-    let body = get_json(&server, "/configurations/ALKConfig").await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let body = get_json(&server, tree, "/configurations/ALKConfig").await;
 
-    // Table 85 ReadValue: id + data; schema only on include-schema=true.
-    assert_eq!(body["id"], "ALKConfig");
-    assert_eq!(body["data"]["MaximumSpeed"], 150);
-    assert!(body.get("schema").is_none(), "unexpected schema: {body}");
+        // Table 85 ReadValue: id + data; schema only on include-schema=true.
+        assert_eq!(body["id"], "ALKConfig");
+        assert_eq!(body["data"]["MaximumSpeed"], 150);
+        assert!(body.get("schema").is_none(), "unexpected schema: {body}");
 
-    let with_schema = get_json(&server, "/configurations/ALKConfig?include-schema=true").await;
-    assert_eq!(with_schema["schema"]["type"], "object");
+        let with_schema = get_json(
+            &server,
+            tree,
+            "/configurations/ALKConfig?include-schema=true",
+        )
+        .await;
+        assert_eq!(with_schema["schema"]["type"], "object");
+    }
 }
 
 #[tokio::test]
 async fn read_unknown_configuration_is_404() {
-    let (server, _backend) = server(true).await;
-    let resp = get(&server, "/configurations/NoSuchConfig").await;
-    assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let resp = get(&server, tree, "/configurations/NoSuchConfig").await;
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+    }
 }
 
 #[tokio::test]
 async fn read_bulk_configuration_with_matching_accept() {
-    let (server, backend) = server(true).await;
-    let resp = http()
-        .get(url(&server, "/configurations/ObjectRecognitionModel"))
-        .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .send()
-        .await
-        .expect("get");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, backend) = server(true).await;
+        let resp = http()
+            .get(url(&server, tree, "/configurations/ObjectRecognitionModel"))
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .send()
+            .await
+            .expect("get");
 
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        resp.headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok()),
-        Some("application/octet-stream")
-    );
-    assert_eq!(resp.bytes().await.expect("body").as_ref(), MODEL_BYTES);
-    assert_eq!(calls(&backend), vec!["read-bulk ObjectRecognitionModel"]);
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/octet-stream")
+        );
+        assert_eq!(resp.bytes().await.expect("body").as_ref(), MODEL_BYTES);
+        assert_eq!(calls(&backend), vec!["read-bulk ObjectRecognitionModel"]);
+    }
 }
 
 #[tokio::test]
 async fn read_bulk_configuration_with_mismatching_accept_is_406() {
-    let (server, backend) = server(true).await;
-    let resp = http()
-        .get(url(&server, "/configurations/ObjectRecognitionModel"))
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .expect("get");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, backend) = server(true).await;
+        let resp = http()
+            .get(url(&server, tree, "/configurations/ObjectRecognitionModel"))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .expect("get");
 
-    // Table 147: 406 with no response body.
-    assert_eq!(resp.status(), reqwest::StatusCode::NOT_ACCEPTABLE);
-    assert!(resp.bytes().await.expect("body").is_empty());
-    assert!(calls(&backend).is_empty(), "backend should not be reached");
+        // Table 147: 406 with no response body.
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_ACCEPTABLE);
+        assert!(resp.bytes().await.expect("body").is_empty());
+        assert!(calls(&backend).is_empty(), "backend should not be reached");
+    }
 }
 
 #[tokio::test]
 async fn read_parameter_configuration_with_mismatching_accept_is_406() {
-    let (server, _backend) = server(true).await;
-    let resp = http()
-        .get(url(&server, "/configurations/ALKConfig"))
-        .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .send()
-        .await
-        .expect("get");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let resp = http()
+            .get(url(&server, tree, "/configurations/ALKConfig"))
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .send()
+            .await
+            .expect("get");
 
-    // Table 149: the parameter form is JSON-only.
-    assert_eq!(resp.status(), reqwest::StatusCode::NOT_ACCEPTABLE);
-    assert!(resp.bytes().await.expect("body").is_empty());
+        // Table 149: the parameter form is JSON-only.
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_ACCEPTABLE);
+        assert!(resp.bytes().await.expect("body").is_empty());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -387,75 +424,87 @@ async fn read_parameter_configuration_with_mismatching_accept_is_406() {
 
 #[tokio::test]
 async fn write_parameter_configuration_is_204() {
-    let (server, backend) = server(true).await;
-    let resp = http()
-        .put(url(&server, "/configurations/ALKConfig"))
-        .json(&serde_json::json!({
-            "data": { "MaximumSpeed": 100 },
-            "signature": "cz71a129fez26sw8",
-        }))
-        .send()
-        .await
-        .expect("put");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, backend) = server(true).await;
+        let resp = http()
+            .put(url(&server, tree, "/configurations/ALKConfig"))
+            .json(&serde_json::json!({
+                "data": { "MaximumSpeed": 100 },
+                "signature": "cz71a129fez26sw8",
+            }))
+            .send()
+            .await
+            .expect("put");
 
-    assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
-    assert!(resp.bytes().await.expect("body").is_empty());
-    assert_eq!(
-        calls(&backend),
-        vec![r#"write ALKConfig {"MaximumSpeed":100}"#]
-    );
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        assert!(resp.bytes().await.expect("body").is_empty());
+        assert_eq!(
+            calls(&backend),
+            vec![r#"write ALKConfig {"MaximumSpeed":100}"#]
+        );
+    }
 }
 
 #[tokio::test]
 async fn write_bulk_configuration_is_204() {
-    let (server, backend) = server(true).await;
-    let resp = http()
-        .put(url(&server, "/configurations/ObjectRecognitionModel"))
-        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-        .body(MODEL_BYTES.to_vec())
-        .send()
-        .await
-        .expect("put");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, backend) = server(true).await;
+        let resp = http()
+            .put(url(&server, tree, "/configurations/ObjectRecognitionModel"))
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(MODEL_BYTES.to_vec())
+            .send()
+            .await
+            .expect("put");
 
-    assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
-    assert_eq!(
-        calls(&backend),
-        vec![format!(
-            "write-bulk ObjectRecognitionModel application/octet-stream {}",
-            MODEL_BYTES.len()
-        )]
-    );
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        assert_eq!(
+            calls(&backend),
+            vec![format!(
+                "write-bulk ObjectRecognitionModel application/octet-stream {}",
+                MODEL_BYTES.len()
+            )]
+        );
+    }
 }
 
 #[tokio::test]
 async fn write_without_required_parameter_is_400() {
-    let (server, _backend) = server(true).await;
-    let resp = http()
-        .put(url(&server, "/configurations/ALKConfig"))
-        .json(&serde_json::json!({ "data": { "MinimumDistanceToLine": 10.0 } }))
-        .send()
-        .await
-        .expect("put");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let resp = http()
+            .put(url(&server, tree, "/configurations/ALKConfig"))
+            .json(&serde_json::json!({ "data": { "MinimumDistanceToLine": 10.0 } }))
+            .send()
+            .await
+            .expect("put");
 
-    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
-    let body: serde_json::Value = resp.json().await.expect("json");
-    assert_eq!(body["error_code"], "incomplete-request");
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = resp.json().await.expect("json");
+        assert_eq!(body["error_code"], "incomplete-request");
+    }
 }
 
 #[tokio::test]
 async fn write_with_unsatisfied_precondition_is_409() {
-    let (server, _backend) = server(true).await;
-    let resp = http()
-        .put(url(&server, "/configurations/LockedConfig"))
-        .json(&serde_json::json!({ "data": { "MaximumSpeed": 100 } }))
-        .send()
-        .await
-        .expect("put");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let resp = http()
+            .put(url(&server, tree, "/configurations/LockedConfig"))
+            .json(&serde_json::json!({ "data": { "MaximumSpeed": 100 } }))
+            .send()
+            .await
+            .expect("put");
 
-    // Table 153: GenericError with the Table 18 precondition code.
-    assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
-    let body: serde_json::Value = resp.json().await.expect("json");
-    assert_eq!(body["error_code"], "precondition-not-fulfilled");
+        // Table 153: GenericError with the Table 18 precondition code.
+        assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
+        let body: serde_json::Value = resp.json().await.expect("json");
+        assert_eq!(body["error_code"], "precondition-not-fulfilled");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -464,39 +513,45 @@ async fn write_with_unsatisfied_precondition_is_409() {
 
 #[tokio::test]
 async fn reset_one_and_all_are_204() {
-    let (server, backend) = server(true).await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, backend) = server(true).await;
 
-    let resp = http()
-        .delete(url(&server, "/configurations/ALKConfig"))
-        .send()
-        .await
-        .expect("delete");
-    assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        let resp = http()
+            .delete(url(&server, tree, "/configurations/ALKConfig"))
+            .send()
+            .await
+            .expect("delete");
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
 
-    let resp = http()
-        .delete(url(&server, "/configurations"))
-        .send()
-        .await
-        .expect("delete");
-    assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        let resp = http()
+            .delete(url(&server, tree, "/configurations"))
+            .send()
+            .await
+            .expect("delete");
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
 
-    assert_eq!(calls(&backend), vec!["reset ALKConfig", "reset-all"]);
+        assert_eq!(calls(&backend), vec!["reset ALKConfig", "reset-all"]);
+    }
 }
 
 #[tokio::test]
 async fn reset_non_resettable_configuration_is_409() {
-    let (server, _backend) = server(true).await;
-    let resp = http()
-        .delete(url(&server, "/configurations/FixedConfig"))
-        .send()
-        .await
-        .expect("delete");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let resp = http()
+            .delete(url(&server, tree, "/configurations/FixedConfig"))
+            .send()
+            .await
+            .expect("delete");
 
-    // §7.12.5.1 NOTE 3 — the spec defines no dedicated code, so a
-    // non-resettable configuration is an unsatisfied precondition (Table 156).
-    assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
-    let body: serde_json::Value = resp.json().await.expect("json");
-    assert_eq!(body["error_code"], "precondition-not-fulfilled");
+        // §7.12.5.1 NOTE 3 — the spec defines no dedicated code, so a
+        // non-resettable configuration is an unsatisfied precondition (Table 156).
+        assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
+        let body: serde_json::Value = resp.json().await.expect("json");
+        assert_eq!(body["error_code"], "precondition-not-fulfilled");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -505,45 +560,51 @@ async fn reset_non_resettable_configuration_is_409() {
 
 #[tokio::test]
 async fn post_is_not_a_configurations_verb() {
-    let (server, _backend) = server(true).await;
-    let resp = http()
-        .post(url(&server, "/configurations"))
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .expect("post");
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
+        let resp = http()
+            .post(url(&server, tree, "/configurations"))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .expect("post");
 
-    // The spec has no create verb; whatever axum answers, it must not succeed.
-    assert!(
-        !resp.status().is_success(),
-        "POST /configurations answered {}",
-        resp.status()
-    );
-    assert_eq!(resp.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+        // The spec has no create verb; whatever axum answers, it must not succeed.
+        assert!(
+            !resp.status().is_success(),
+            "POST /configurations answered {}",
+            resp.status()
+        );
+        assert_eq!(resp.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+    }
 }
 
 #[tokio::test]
 async fn routes_are_gated_on_the_capability() {
-    let (server, _backend) = server(false).await;
-    // Same gate as `bulk_data` / `logs`: 501 (vendor `not-supported`).
-    for path in [
-        "/configurations",
-        "/configurations/ALKConfig",
-        "/configurations?include-schema=true",
-    ] {
-        let resp = get(&server, path).await;
-        assert_eq!(
-            resp.status(),
-            reqwest::StatusCode::NOT_IMPLEMENTED,
-            "GET {path}"
-        );
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(false).await;
+        // Same gate as `bulk_data` / `logs`: 501 (vendor `not-supported`).
+        for path in [
+            "/configurations",
+            "/configurations/ALKConfig",
+            "/configurations?include-schema=true",
+        ] {
+            let resp = get(&server, tree, path).await;
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::NOT_IMPLEMENTED,
+                "{tree:?}: GET {path}"
+            );
+        }
+        let resp = http()
+            .delete(url(&server, tree, "/configurations"))
+            .send()
+            .await
+            .expect("delete");
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
     }
-    let resp = http()
-        .delete(url(&server, "/configurations"))
-        .send()
-        .await
-        .expect("delete");
-    assert_eq!(resp.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
 }
 
 // ---------------------------------------------------------------------------
@@ -552,19 +613,22 @@ async fn routes_are_gated_on_the_capability() {
 
 #[tokio::test]
 async fn sub_entity_inherits_the_configurations_collection() {
-    let (server, _backend) = server(true).await;
+    for tree in Tree::ALL {
+        eprintln!("tree: {tree:?}");
+        let (server, _backend) = server(true).await;
 
-    let body = get_json(&server, "/apps/child/configurations").await;
-    assert_eq!(body["items"].as_array().expect("items").len(), 4);
+        let body = get_json(&server, tree, "/apps/child/configurations").await;
+        assert_eq!(body["items"].as_array().expect("items").len(), 4);
 
-    let body = get_json(&server, "/apps/child/configurations/ALKConfig").await;
-    assert_eq!(body["id"], "ALKConfig");
-    assert_eq!(body["data"]["MaximumSpeed"], 150);
+        let body = get_json(&server, tree, "/apps/child/configurations/ALKConfig").await;
+        assert_eq!(body["id"], "ALKConfig");
+        assert_eq!(body["data"]["MaximumSpeed"], 150);
 
-    let resp = http()
-        .delete(url(&server, "/apps/child/configurations"))
-        .send()
-        .await
-        .expect("delete");
-    assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        let resp = http()
+            .delete(url(&server, tree, "/apps/child/configurations"))
+            .send()
+            .await
+            .expect("delete");
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+    }
 }

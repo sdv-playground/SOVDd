@@ -1035,16 +1035,24 @@ async fn the_v1_docs_list_the_node_forms_only() {
     );
 }
 
-#[cfg(feature = "legacy-tree")]
-#[tokio::test]
-async fn v1_only_contributed_paths_are_listed_on_v1_only() {
+/// The `/v1` doc of a server whose capability extensions contribute an
+/// ordinary row (spelled under the original base) and two `/v1`-only ones.
+fn v1_only_rows() -> (
+    serde_json::Value,
+    serde_json::Value,
+    serde_json::Value,
+    impl Fn() -> AppState,
+) {
     let ordinary = serde_json::json!({ "get": { "summary": "Update state" } });
     let status_row = serde_json::json!({ "get": { "summary": "Node status" } });
     let only_v1 = serde_json::json!({ "get": { "summary": "Boot id" } });
-    let extensions = || {
-        sovd_api::CapabilityExtensions::from_openapi(&serde_json::json!({
-            "paths": { "/vehicle/v1/data/x-update-state": ordinary },
-        }))
+    let extensions = {
+        let ordinary = ordinary.clone();
+        move || {
+            sovd_api::CapabilityExtensions::from_openapi(&serde_json::json!({
+                "paths": { "/vehicle/v1/data/x-update-state": ordinary },
+            }))
+        }
     };
     let v1_paths = serde_json::json!({
         "/v1/status": status_row,
@@ -1053,14 +1061,19 @@ async fn v1_only_contributed_paths_are_listed_on_v1_only() {
     .as_object()
     .unwrap()
     .clone();
-    let state = || {
+    let state = move || {
         members(&["vm1"]).with_capability_extensions(extensions().with_v1_paths(v1_paths.clone()))
     };
-    let plain = members(&["vm1"]).with_capability_extensions(extensions());
+    (ordinary, status_row, only_v1, state)
+}
+
+#[tokio::test]
+async fn v1_only_contributed_paths_are_listed_on_v1() {
+    let (ordinary, status_row, only_v1, state) = v1_only_rows();
     let flat = flat_server(state()).await;
     let node = node_server(state()).await;
 
-    // Node-less: flat on `/v1`, the ordinary row on both trees.
+    // Node-less: flat on `/v1`, the ordinary row beside them.
     let (_, body) = get(&flat, "/v1/docs", None).await;
     let paths = &json(&body)["paths"];
     assert_eq!(paths["/v1/status"], status_row);
@@ -1074,6 +1087,24 @@ async fn v1_only_contributed_paths_are_listed_on_v1_only() {
     assert_eq!(paths["/v1/components/hpc/data/x-update-state"], ordinary);
     assert!(paths.get("/v1/status").is_none());
 
+    // They feed the node-level collections like the ordinary rows.
+    let (status, body) = get(&node, "/v1/components/hpc/data", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&json(&body)), ["x-boot-id", "x-update-state"]);
+}
+
+#[cfg(feature = "legacy-tree")]
+#[tokio::test]
+async fn v1_only_contributed_paths_are_listed_on_v1_only() {
+    let (ordinary, _, _, state) = v1_only_rows();
+    let plain = members(&["vm1"]).with_capability_extensions(
+        sovd_api::CapabilityExtensions::from_openapi(&serde_json::json!({
+            "paths": { "/vehicle/v1/data/x-update-state": ordinary },
+        })),
+    );
+    let flat = flat_server(state()).await;
+    let node = node_server(state()).await;
+
     // Never in the legacy doc, which is that of the ordinary rows alone.
     let (_, reference) = get(&flat_server(plain).await, "/vehicle/v1/docs", None).await;
     for server in [&flat, &node] {
@@ -1085,11 +1116,6 @@ async fn v1_only_contributed_paths_are_listed_on_v1_only() {
         assert!(legacy["paths"].get("/vehicle/v1/status").is_none());
         assert!(legacy["paths"].get("/vehicle/v1/data/x-boot-id").is_none());
     }
-
-    // They feed the node-level collections like the ordinary rows.
-    let (status, body) = get(&node, "/v1/components/hpc/data", None).await;
-    assert_eq!(status, 200);
-    assert_eq!(ids(&json(&body)), ["x-boot-id", "x-update-state"]);
 }
 
 #[tokio::test]

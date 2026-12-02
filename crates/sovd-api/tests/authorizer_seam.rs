@@ -18,7 +18,7 @@ use std::sync::Arc;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use sovd_api::{
-    create_router, AccessRequest, AppState, AuthError, Authorizer, Capability, ClientContext,
+    create_router, AccessRequest, AppState, AuthError, Authorizer, Capability, ClientContext, Tree,
 };
 use sovd_client::testing::TestServer;
 use sovd_core::{
@@ -204,7 +204,6 @@ async fn server_with_injected_authorizer() -> TestServer {
         .expect("test server")
 }
 
-#[cfg(feature = "legacy-tree")]
 async fn get_status(server: &TestServer, path: &str, token: Option<&str>) -> u16 {
     let mut req = reqwest::Client::new().get(format!("{}{path}", server.base_url()));
     if let Some(t) = token {
@@ -213,64 +212,86 @@ async fn get_status(server: &TestServer, path: &str, token: Option<&str>) -> u16
     req.send().await.expect("request").status().as_u16()
 }
 
+/// What a valid token that lacks the component scope or the capability is
+/// answered with (§5.4.4): 403 on `/v1`, the historical 401 on the legacy tree.
+fn forbidden(tree: Tree) -> u16 {
+    match tree {
+        Tree::V1 => 403,
+        #[cfg(feature = "legacy-tree")]
+        Tree::Legacy => 401,
+    }
+}
+
 // `GET .../data` → `DataRead` capability; a token with the component + the
 // `data:read` capability is granted by the injected authorizer.
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn grants_with_component_and_capability() {
     let server = server_with_injected_authorizer().await;
     let token = mint(&["component:vm1", "data:read"]);
-    assert_eq!(
-        get_status(&server, "/vehicle/v1/components/vm1/data", Some(&token)).await,
-        200
-    );
+    for tree in Tree::ALL {
+        let path = format!("{}/components/vm1/data", tree.base());
+        assert_eq!(
+            get_status(&server, &path, Some(&token)).await,
+            200,
+            "{tree:?}"
+        );
+    }
 }
 
 // Same route, token missing `data:read` → the injected authorizer denies, so the
 // capability dimension is genuinely enforced (the built-in authorizer would have
 // allowed it on component scope alone).
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn denies_missing_capability() {
     let server = server_with_injected_authorizer().await;
     let token = mint(&["component:vm1"]);
-    assert_eq!(
-        get_status(&server, "/vehicle/v1/components/vm1/data", Some(&token)).await,
-        401
-    );
+    for tree in Tree::ALL {
+        let path = format!("{}/components/vm1/data", tree.base());
+        assert_eq!(
+            get_status(&server, &path, Some(&token)).await,
+            forbidden(tree),
+            "{tree:?}"
+        );
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn denies_wrong_component() {
     let server = server_with_injected_authorizer().await;
     let token = mint(&["component:other", "data:read"]);
-    assert_eq!(
-        get_status(&server, "/vehicle/v1/components/vm1/data", Some(&token)).await,
-        401
-    );
+    for tree in Tree::ALL {
+        let path = format!("{}/components/vm1/data", tree.base());
+        assert_eq!(
+            get_status(&server, &path, Some(&token)).await,
+            forbidden(tree),
+            "{tree:?}"
+        );
+    }
 }
 
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn denies_missing_token() {
     let server = server_with_injected_authorizer().await;
-    assert_eq!(
-        get_status(&server, "/vehicle/v1/components/vm1/data", None).await,
-        401
-    );
+    // No credential at all is 401 on both trees.
+    for tree in Tree::ALL {
+        let path = format!("{}/components/vm1/data", tree.base());
+        assert_eq!(get_status(&server, &path, None).await, 401, "{tree:?}");
+    }
 }
 
 // A plain component read needs no verb capability — only the component scope.
-#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn component_read_needs_only_component_scope() {
     let server = server_with_injected_authorizer().await;
     let token = mint(&["component:vm1"]);
-    assert_eq!(
-        get_status(&server, "/vehicle/v1/components/vm1", Some(&token)).await,
-        200
-    );
+    for tree in Tree::ALL {
+        let path = format!("{}/components/vm1", tree.base());
+        assert_eq!(
+            get_status(&server, &path, Some(&token)).await,
+            200,
+            "{tree:?}"
+        );
+    }
 }
 
 /// `ComponentAdmin` maps to no SOVDd route — the per-component admin-state op
