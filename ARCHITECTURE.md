@@ -275,8 +275,19 @@ The reference SOVD **app-entity** (ISO §6.5): it exposes synthetic params and o
 `sovd-api` with `default-features = false`; that build has no `Tree::Legacy` (a host naming it does
 not compile), mounts nothing under `/vehicle/v1` (such a request gets the ordinary 404 of an unknown
 path), and lists only `/v1` in `/version-info` and `/.well-known/sovd-extensions`. Every `/v1`
-response is the same in both builds: paths an embedder contributes and hrefs a backend reports
-spelled under `/vehicle/v1` are still read, and rendered on `/v1`, without the feature. Cargo unifies features across a build: one dependent that keeps
+response is the same in both builds for inputs given tree-relative or under `/v1`.
+
+**Contributed paths are best tree-relative.** What an embedder or backend hands SOVDd as a path is
+rendered on the tree a request came in on. The tree-relative forms (what follows the base) are
+rendered under every served tree: capability rows in `CapabilityExtensions::tree_paths`
+(`with_tree_paths(..)`, or `from_tree_openapi(..)` for a document whose `paths` keys are relative),
+and update descriptor references (`UpdatePackageDescriptor::{added,removed,updated,affected}_components`)
+starting with `/components/`; SOVDd's default descriptor uses that form. A path under `/v1` is
+rebased likewise. The legacy input spelling `/vehicle/v1/...` is deprecated: it is read (and
+rebased) only with `legacy-tree`; without the feature it is under no base, so a capability row
+spelled so is listed verbatim in the docs and not at all in the node-level collections, and a
+descriptor reference spelled so is served verbatim. A host built without `legacy-tree` contributes
+tree-relative (or `/v1`) paths. Cargo unifies features across a build: one dependent that keeps
 `sovd-api`'s default features turns the legacy tree back on for the whole binary. A host that must
 not serve it should keep a test that `/vehicle/v1/...` is an unknown path (as
 `crates/sovd-api/tests/no_legacy_tree.rs` does for the crate itself).
@@ -487,10 +498,10 @@ embedder-contributed ones included; a member's scoped `.../docs` likewise); `/ve
 unchanged.
 
 The node-level collections are built from what SOVDd knows of the embedder's items: the capability
-rows it contributes (`AppState::with_capability_extensions`, `CapabilityExtensions::paths`). Every
-contributed `GET {base}/data/{item}` (either base, a concrete `{item}`) is an item of
-`.../data`, and every contributed `{base}/operations/{op}` or `{base}/operations/{op}/executions`
-one of `.../operations`: `{ "id", "name", "href" }`, `name` the path's `summary` (an operation's
+rows it contributes (`AppState::with_capability_extensions`, `CapabilityExtensions::paths` and
+`tree_paths`). Every contributed `GET {base}/data/{item}` (a base SOVDd reads, §6.1, or
+tree-relative `/data/{item}`; a concrete `{item}`) is an item of `.../data`, and every contributed
+`{base}/operations/{op}` or `{base}/operations/{op}/executions` one of `.../operations`: `{ "id", "name", "href" }`, `name` the path's `summary` (an operation's
 `{op}` `get` before its `executions` `post`) or else the id, `href` the node form
 (`/v1/components/{node}/data/{item}`, `/v1/components/{node}/operations/{op}`), sorted by id. An
 embedder makes an item appear by contributing its row, as it does for `/docs`; an item it serves
@@ -522,8 +533,9 @@ server both are also scope-checked as the node's collections are. SOVDd adds no 
 `/v1/docs`: the embedder describes its node-level items through its capability rows, as before.
 `/vehicle/v1/data...` is not affected by a provider: it answers as without one.
 
-A contributed row is listed on both trees: a path under either base is rebased onto the tree
-documented, and a path under neither is copied into both. A route the embedder serves on `/v1` only
+A contributed row is listed on both trees: a tree-relative row (`tree_paths`) is rendered under
+the tree documented, a path under a base (§6.1) is rebased onto it, and any other path is copied
+into both. A route the embedder serves on `/v1` only
 (e.g. its `GET /v1/status`, the node status) is contributed through
 `CapabilityExtensions::with_v1_paths(..)` (the `v1_paths` field) instead: those rows are listed in
 `/v1/docs` (in the node form on a node server, like every other row) and never in
@@ -572,7 +584,7 @@ no trial: `… → Activated → commit_flash() → Complete`.
   (`RequiresEcuReset`).
 - **Wire (`/updates`, handlers/updates.rs):** `POST /updates` registers (client-declared stable
   package ids, Table 257/261 catalog shape; `describe_update_package` lets a backend enrich the
-  detail view); `PUT prepare`/`execute` spawn tracked async tasks (`202` + `Location`); `GET status`;
+  detail view; its entity references are best tree-relative, `/components/{id}`, §6.1); `PUT prepare`/`execute` spawn tracked async tasks (`202` + `Location`); `GET status`;
   `DELETE` aborts via a stored `AbortHandle`. **Orchestrated mode** (`PUT execute?x-ota-control=orchestrated`)
   pauses at `substate=awaiting-verdict` on a `watch` channel until `x-ota-commit`/`x-ota-rollback`
   (no time limit: only a verdict, or deleting the update, ends the wait). See the C-026 note in §1 for the vendor-verb status.

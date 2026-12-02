@@ -726,26 +726,30 @@ async fn node_level_data_is_the_root_data() {
 }
 
 /// Node-level items as an embedder contributes them to the capability
-/// description (either base), and paths that are none.
+/// description (tree-relative or under `/v1`), and paths that are none.
 fn contributed_items() -> sovd_api::CapabilityExtensions {
-    sovd_api::CapabilityExtensions::from_openapi(&serde_json::json!({ "paths": {
-        "/vehicle/v1/data/x-update-state": { "get": { "summary": "Update state" } },
-        "/v1/data/x-plain": { "get": {} },
-        "/vehicle/v1/operations/x-update-commit/executions": {
+    let tree_paths = serde_json::json!({
+        "/data/x-update-state": { "get": { "summary": "Update state" } },
+        "/operations/x-update-commit/executions": {
             "post": { "summary": "Commit the node's update transaction" },
         },
-        "/vehicle/v1/operations/x-ota-pull-update/executions": {
+        "/operations/x-ota-pull-update/executions": {
             "post": { "summary": "Pull an update" },
         },
-        "/vehicle/v1/operations/x-ota-pull-update/executions/{execution_id}": {
+        "/operations/x-ota-pull-update/executions/{execution_id}": {
             "get": { "summary": "Read a pull" },
         },
+        // No item: a member's path.
+        "/components/{component_id}/data/x-member": { "get": {} },
+    });
+    sovd_api::CapabilityExtensions::from_openapi(&serde_json::json!({ "paths": {
+        "/v1/data/x-plain": { "get": {} },
         "/v1/operations/x-reboot": { "get": { "summary": "Reboot the node" } },
-        // No item: a write-only data path, a template, a member's path.
+        // No item: a write-only data path, a template.
         "/v1/data/x-write-only": { "put": {} },
         "/v1/data/{data_id}": { "get": {} },
-        "/vehicle/v1/components/{component_id}/data/x-member": { "get": {} },
     }}))
+    .with_tree_paths(tree_paths.as_object().unwrap().clone())
 }
 
 #[tokio::test]
@@ -1036,7 +1040,7 @@ async fn the_v1_docs_list_the_node_forms_only() {
 }
 
 /// The `/v1` doc of a server whose capability extensions contribute an
-/// ordinary row (spelled under the original base) and two `/v1`-only ones.
+/// ordinary row (tree-relative) and two `/v1`-only ones.
 fn v1_only_rows() -> (
     serde_json::Value,
     serde_json::Value,
@@ -1049,8 +1053,8 @@ fn v1_only_rows() -> (
     let extensions = {
         let ordinary = ordinary.clone();
         move || {
-            sovd_api::CapabilityExtensions::from_openapi(&serde_json::json!({
-                "paths": { "/vehicle/v1/data/x-update-state": ordinary },
+            sovd_api::CapabilityExtensions::from_tree_openapi(&serde_json::json!({
+                "paths": { "/data/x-update-state": ordinary },
             }))
         }
     };

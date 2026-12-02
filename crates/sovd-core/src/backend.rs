@@ -1426,16 +1426,24 @@ pub struct UpdatePackageDescriptor {
     /// Preconditions to install the update (e.g. "parking").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preconditions: Option<String>,
-    /// Components/apps added by the update (entity-path uri-references).
+    /// Components/apps added by the update (entity-path uri-references). An
+    /// entry is best tree-relative (`/components/{id}...`, no base): the
+    /// server renders it under the base of the tree the request came in on.
+    /// One under a base (`/v1`; `/vehicle/v1`, deprecated, only where the
+    /// server is built with its legacy tree) is rebased likewise; any other
+    /// is served verbatim. The same holds for the three fields below.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_components: Vec<String>,
-    /// Components/apps removed by the update.
+    /// Components/apps removed by the update (entity paths, as
+    /// [`Self::added_components`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_components: Vec<String>,
-    /// Components/apps whose version changed.
+    /// Components/apps whose version changed (entity paths, as
+    /// [`Self::added_components`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updated_components: Vec<String>,
-    /// Components/apps with changed user-perceived behaviour.
+    /// Components/apps with changed user-perceived behaviour (entity paths,
+    /// as [`Self::added_components`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub affected_components: Vec<String>,
 }
@@ -1537,7 +1545,7 @@ pub fn default_descriptor_from_context(ctx: &UpdatePackageContext<'_>) -> Update
         removed_components: Vec::new(),
         updated_components: Vec::new(),
         // Default: the addressed component is the one affected.
-        affected_components: vec![format!("/vehicle/v1/components/{}", ctx.component_id)],
+        affected_components: vec![format!("/components/{}", ctx.component_id)],
     }
 }
 

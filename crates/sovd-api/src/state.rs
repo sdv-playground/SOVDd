@@ -292,15 +292,27 @@ impl Status {
 /// are scoped into entity docs by the same matching as native paths; `schemas`
 /// are merged verbatim into `components/schemas`. Empty by default — a server
 /// that registers nothing emits the identical document as before.
+///
+/// A path is best contributed tree-relative, in `tree_paths`: it is rendered
+/// under the base of each tree the build serves. A `paths` key spelled under
+/// the legacy base `/vehicle/v1` is read only with the `legacy-tree` feature
+/// (deprecated); without it such a key is under no base.
 #[derive(Clone, Debug, Default)]
 pub struct CapabilityExtensions {
-    /// Path templates (`{param}` form) → OpenAPI Path Item Object.
+    /// Path templates (`{param}` form) → OpenAPI Path Item Object. One under
+    /// a base (`/v1`; `/vehicle/v1` with `legacy-tree`) is rebased onto each
+    /// served tree; any other is listed verbatim.
     pub paths: serde_json::Map<String, serde_json::Value>,
     /// Schema name → schema object, merged into `components/schemas`.
     pub schemas: serde_json::Map<String, serde_json::Value>,
     /// Like `paths`, for routes the embedder serves on `/v1` only: listed in
     /// `/v1` docs and never in `/vehicle/v1` ones. Set via [`Self::with_v1_paths`].
     pub v1_paths: serde_json::Map<String, serde_json::Value>,
+    /// Path templates relative to the tree (what follows the base, starting
+    /// with `/`, e.g. `/components/{id}/x`) → OpenAPI Path Item Object;
+    /// rendered under each served tree's base. Set via [`Self::with_tree_paths`]
+    /// or [`Self::from_tree_openapi`].
+    pub tree_paths: serde_json::Map<String, serde_json::Value>,
 }
 
 impl CapabilityExtensions {
@@ -323,6 +335,18 @@ impl CapabilityExtensions {
             paths,
             schemas,
             v1_paths: Default::default(),
+            tree_paths: Default::default(),
+        }
+    }
+
+    /// Like [`Self::from_openapi`], for a document whose `paths` keys are
+    /// relative to the tree: they become [`Self::tree_paths`].
+    pub fn from_tree_openapi(doc: &serde_json::Value) -> Self {
+        let based = Self::from_openapi(doc);
+        Self {
+            tree_paths: based.paths,
+            schemas: based.schemas,
+            ..Self::default()
         }
     }
 
@@ -334,9 +358,23 @@ impl CapabilityExtensions {
         self
     }
 
+    /// These extensions with `tree_paths` (path templates relative to the
+    /// tree, `{param}` form, → OpenAPI Path Item Object) rendered on every
+    /// served tree (see [`Self::tree_paths`]). Builder-style consume + return.
+    pub fn with_tree_paths(
+        mut self,
+        tree_paths: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        self.tree_paths = tree_paths;
+        self
+    }
+
     /// True when nothing has been contributed.
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty() && self.schemas.is_empty() && self.v1_paths.is_empty()
+        self.paths.is_empty()
+            && self.schemas.is_empty()
+            && self.v1_paths.is_empty()
+            && self.tree_paths.is_empty()
     }
 }
 

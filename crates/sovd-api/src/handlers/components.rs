@@ -248,10 +248,10 @@ pub struct NodeItem {
 /// on a server with a node-level data provider ([`AppState::with_node_data`]),
 /// when no embedder route serves the root form: the node-level items the
 /// embedder contributes to the capability description ([`AppState::with_capability_extensions`],
-/// `paths` and `v1_paths` alike),
+/// `paths`, `tree_paths` and `v1_paths` alike),
 /// a `GET {base}/data/{item}` path an item of `data`, a
-/// `{base}/operations/{op}[/executions]` path one of `operations` (either
-/// base). An item's `name` is its path's summary (the `{op}` path's `get`
+/// `{base}/operations/{op}[/executions]` path one of `operations` (a base
+/// [`crate::strip_base`] reads; a `tree_paths` key is the part after it). An item's `name` is its path's summary (the `{op}` path's `get`
 /// before the `executions` path's `post`), else its id. The provider's items
 /// are items of `data` too, with the provider's name and `category` (ISO
 /// 17978-3 Table 81); an id both name is listed once, as the provider's, since
@@ -268,10 +268,15 @@ pub(crate) async fn node_collection(
     let mut names =
         std::collections::BTreeMap::<String, (Option<String>, Option<DataCategory>)>::new();
     let extensions = state.capability_extensions();
-    for (template, item) in extensions.paths.iter().chain(&extensions.v1_paths) {
-        let Some(rest) = crate::strip_base(template)
-            .and_then(|rest| rest.strip_prefix(&format!("/{collection}/")))
-        else {
+    let contributed = (extensions.paths.iter())
+        .map(|(template, item)| (crate::strip_base(template), item))
+        .chain((extensions.tree_paths.iter()).map(|(rest, item)| (Some(rest.as_str()), item)))
+        .chain(
+            (extensions.v1_paths.iter())
+                .map(|(template, item)| (crate::strip_base(template), item)),
+        );
+    for (rest, item) in contributed {
+        let Some(rest) = rest.and_then(|rest| rest.strip_prefix(&format!("/{collection}/"))) else {
             continue;
         };
         let (id, tail) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));

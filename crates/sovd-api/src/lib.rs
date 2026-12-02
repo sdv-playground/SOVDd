@@ -114,25 +114,33 @@ impl Tree {
     }
 }
 
-/// The original base, `/vehicle/v1`. Embedders and backends may spell
-/// contributed paths and hrefs under it; the library reads that spelling in
-/// every build and renders it on the requested tree ([`strip_base`]). It is an
-/// input spelling, not a served tree: that is [`Tree::Legacy`], mounted only
-/// with the `legacy-tree` feature.
+/// The original base, `/vehicle/v1`: the base of [`Tree::Legacy`], and an
+/// input spelling of contributed paths and hrefs that [`strip_base`] reads.
+/// Only with the `legacy-tree` feature.
+#[cfg(feature = "legacy-tree")]
 const ORIGINAL_BASE: &str = "/vehicle/v1";
 
 /// The remainder (starting with '/') of a contributed path or href spelled
-/// under either base, `/v1` or [`ORIGINAL_BASE`], in every build; `None` for
-/// the bare base and other paths. Input only: requests are routed by
-/// [`Tree::split_path`].
+/// under a base: `/v1` in every build, [`ORIGINAL_BASE`] only with the
+/// `legacy-tree` feature; `None` for the bare base and other paths. Input
+/// only: requests are routed by [`Tree::split_path`].
+///
+/// The legacy spelling is deprecated in favour of the tree-relative forms
+/// (`CapabilityExtensions::tree_paths`, descriptor references starting with
+/// `/components/`); a host built without `legacy-tree` must use those (or
+/// `/v1`): its legacy-spelled inputs are under no base.
 pub(crate) fn strip_base(path: &str) -> Option<&str> {
     // Longest base first, as in `Tree::split_path`.
-    [ORIGINAL_BASE, Tree::V1.base()]
-        .into_iter()
-        .find_map(|base| {
-            let rest = path.strip_prefix(base)?;
-            rest.starts_with('/').then_some(rest)
-        })
+    [
+        #[cfg(feature = "legacy-tree")]
+        ORIGINAL_BASE,
+        Tree::V1.base(),
+    ]
+    .into_iter()
+    .find_map(|base| {
+        let rest = path.strip_prefix(base)?;
+        rest.starts_with('/').then_some(rest)
+    })
 }
 
 /// Create the SOVD REST API router with the given application state

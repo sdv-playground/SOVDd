@@ -758,10 +758,10 @@ pub async fn get_update(
 }
 
 /// The `GET /updates/{id}` body under `tree`. The descriptor's entity-path
-/// references come from the backend, which renders them under either base
-/// (the default descriptor under `/vehicle/v1`): one under a base is
-/// re-emitted under `tree`'s, in the node form on a server with a node (see
-/// [`crate::topology`]); any other is kept verbatim.
+/// references come from the backend, tree-relative (`/components/...`, as
+/// the default descriptor's) or under a base ([`crate::strip_base`]): either
+/// is re-emitted under `tree`'s base, in the node form on a server with a
+/// node (see [`crate::topology`]); any other is kept verbatim.
 fn update_detail(
     tree: Tree,
     component_id: &str,
@@ -775,7 +775,8 @@ fn update_detail(
         &mut descriptor.affected_components,
     ] {
         for entry in refs.iter_mut() {
-            if let Some(rest) = crate::strip_base(entry) {
+            let relative = entry.starts_with("/components/").then_some(entry.as_str());
+            if let Some(rest) = relative.or_else(|| crate::strip_base(entry)) {
                 *entry = crate::topology::served_form(format!("{}{rest}", tree.base()));
             }
         }
