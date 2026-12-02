@@ -136,6 +136,7 @@ pub async fn status_read(
 
 /// GET .../apps/:app_id/status/restart/:exec_id — legacy tree only; stub
 /// status, see [`super::reset::status_restart_execution`].
+#[cfg(feature = "legacy-tree")]
 pub async fn status_restart_execution(
     Path((_component_id, _app_id, exec_id)): Path<(String, String, String)>,
 ) -> Json<super::reset::EcuResetExecutionStatus> {

@@ -234,6 +234,7 @@ async fn v1_refuses_per_update_verdicts_on_node_member() {
     assert_eq!(*f.node_member.flash_state.lock(), FlashState::Activated);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_accepts_commit_on_node_member() {
     let f = spawn().await;
@@ -250,6 +251,7 @@ async fn legacy_accepts_commit_on_node_member() {
     assert_eq!(*f.node_member.flash_state.lock(), FlashState::Committed);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_accepts_rollback_and_force_rollback_on_node_member() {
     let f = spawn().await;
@@ -356,6 +358,7 @@ async fn v1_status_member_order() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_bodies_carry_no_verdict_scope() {
     let f = spawn().await;

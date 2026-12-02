@@ -310,6 +310,7 @@ enum Validator {
     },
     /// Test-only: always authenticates, with a fixed scope set.
     #[cfg(test)]
+    #[cfg(feature = "legacy-tree")]
     TestScoped {
         scopes: Vec<String>,
     },
@@ -331,6 +332,7 @@ impl AuthContext {
 
     /// Test-only: a context that authenticates any request with fixed scopes.
     #[cfg(test)]
+    #[cfg(feature = "legacy-tree")]
     pub(crate) fn test_scoped(scopes: Vec<&str>) -> Self {
         Self {
             validator: Validator::TestScoped {
@@ -436,6 +438,7 @@ impl AuthContext {
                 Ok(ClientContext { subject, scopes })
             }
             #[cfg(test)]
+            #[cfg(feature = "legacy-tree")]
             Validator::TestScoped { scopes } => Ok(ClientContext {
                 subject: "test".to_string(),
                 scopes: scopes.clone(),
@@ -842,6 +845,7 @@ mod tests {
         assert_eq!(component_in_path("/admin/definitions"), None);
     }
 
+    #[cfg(feature = "legacy-tree")]
     #[test]
     fn split_path_matches_whole_base_segments() {
         assert_eq!(
@@ -963,6 +967,7 @@ mod tests {
 
     /// The security property: for every base-relative path, the auth decision
     /// (public / capability / component) is the same under both bases.
+    #[cfg(feature = "legacy-tree")]
     #[test]
     fn auth_decision_identical_under_both_bases() {
         let rels = [
@@ -1105,6 +1110,7 @@ mod tests {
         assert!(colliding.can_access_component("admin"));
     }
 
+    #[cfg(feature = "legacy-tree")]
     #[test]
     fn component_in_path_extraction() {
         assert_eq!(
@@ -1127,11 +1133,13 @@ mod tests {
 
     // --- router-level enforcement + enumeration filtering (C-031) ---
 
+    #[cfg(feature = "legacy-tree")]
     struct MockBackend {
         info: sovd_core::EntityInfo,
         caps: sovd_core::Capabilities,
     }
 
+    #[cfg(feature = "legacy-tree")]
     #[async_trait::async_trait]
     impl sovd_core::DiagnosticBackend for MockBackend {
         fn entity_info(&self) -> &sovd_core::EntityInfo {
@@ -1169,6 +1177,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "legacy-tree")]
     fn mock(id: &str) -> std::sync::Arc<dyn sovd_core::DiagnosticBackend> {
         std::sync::Arc::new(MockBackend {
             info: sovd_core::EntityInfo {
@@ -1183,6 +1192,7 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "legacy-tree")]
     #[tokio::test]
     async fn scope_enforcement_and_filtering_e2e() {
         use crate::AppState;

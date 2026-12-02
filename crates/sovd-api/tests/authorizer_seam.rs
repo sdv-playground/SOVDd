@@ -204,6 +204,7 @@ async fn server_with_injected_authorizer() -> TestServer {
         .expect("test server")
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn get_status(server: &TestServer, path: &str, token: Option<&str>) -> u16 {
     let mut req = reqwest::Client::new().get(format!("{}{path}", server.base_url()));
     if let Some(t) = token {
@@ -214,6 +215,7 @@ async fn get_status(server: &TestServer, path: &str, token: Option<&str>) -> u16
 
 // `GET .../data` → `DataRead` capability; a token with the component + the
 // `data:read` capability is granted by the injected authorizer.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn grants_with_component_and_capability() {
     let server = server_with_injected_authorizer().await;
@@ -227,6 +229,7 @@ async fn grants_with_component_and_capability() {
 // Same route, token missing `data:read` → the injected authorizer denies, so the
 // capability dimension is genuinely enforced (the built-in authorizer would have
 // allowed it on component scope alone).
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn denies_missing_capability() {
     let server = server_with_injected_authorizer().await;
@@ -237,6 +240,7 @@ async fn denies_missing_capability() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn denies_wrong_component() {
     let server = server_with_injected_authorizer().await;
@@ -247,6 +251,7 @@ async fn denies_wrong_component() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn denies_missing_token() {
     let server = server_with_injected_authorizer().await;
@@ -257,6 +262,7 @@ async fn denies_missing_token() {
 }
 
 // A plain component read needs no verb capability — only the component scope.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn component_read_needs_only_component_scope() {
     let server = server_with_injected_authorizer().await;
@@ -340,6 +346,7 @@ async fn reading_back_an_update_part_is_authorized_as_uploading_it() {
 
 // The legacy tree has no part read-back: a GET there is decided as before
 // (a plain read) and, once authorized, answers 405.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_part_get_is_unchanged() {
     let server = server_with_injected_authorizer().await;

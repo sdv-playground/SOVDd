@@ -11,6 +11,8 @@
 //! Same in-process `TestServer` + mock backend pattern as `authorizer_seam.rs`;
 //! the mock and helpers live in `common`.
 
+#![cfg(feature = "legacy-tree")]
+
 mod common;
 
 use common::*;

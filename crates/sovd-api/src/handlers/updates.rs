@@ -775,7 +775,7 @@ fn update_detail(
         &mut descriptor.affected_components,
     ] {
         for entry in refs.iter_mut() {
-            if let Some((_, rest)) = Tree::split_path(entry) {
+            if let Some(rest) = crate::strip_base(entry) {
                 *entry = crate::topology::served_form(format!("{}{rest}", tree.base()));
             }
         }
@@ -2733,6 +2733,7 @@ fn authorize_component(
             let msg = format!("client not authorized for component '{component_id}'");
             Err(match tree {
                 Tree::V1 => ApiError::Forbidden(msg),
+                #[cfg(feature = "legacy-tree")]
                 Tree::Legacy => ApiError::Unauthorized(msg),
             })
         }

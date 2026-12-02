@@ -83,6 +83,7 @@ pub async fn read_diagnostic(
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{

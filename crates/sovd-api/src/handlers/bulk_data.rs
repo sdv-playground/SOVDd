@@ -163,6 +163,7 @@ pub async fn download(
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{

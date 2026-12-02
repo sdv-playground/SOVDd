@@ -14,6 +14,8 @@
 //! These mirror the `TestServer` in-process pattern from
 //! `definitions_e2e.rs` / `spec_update_flow.rs`.
 
+#![cfg(feature = "legacy-tree")]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

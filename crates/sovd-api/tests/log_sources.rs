@@ -9,6 +9,8 @@
 //!
 //! Mirrors the `TestServer` in-process pattern from `data_categories.rs`.
 
+#![cfg(feature = "legacy-tree")]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

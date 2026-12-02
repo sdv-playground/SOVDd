@@ -189,6 +189,7 @@ async fn on_v1_a_sub_entity_data_read_is_a_read_value() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_legacy_tree_keeps_the_did_response() {
     let server = server().await;
@@ -208,6 +209,7 @@ async fn the_legacy_tree_keeps_the_did_response() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_client_reads_the_value_on_either_tree() {
     let server = server().await;
@@ -273,6 +275,7 @@ async fn the_node_form_answers_the_same_read_value() {
 
 /// `body` with the value of its `timestamp` member replaced by `<ts>`, after
 /// checking that it is an RFC 3339 string.
+#[cfg(feature = "legacy-tree")]
 fn without_timestamp(body: &str) -> String {
     let value: serde_json::Value = serde_json::from_str(body).expect("json body");
     let ts = value["timestamp"].as_str().expect("timestamp string");
@@ -283,6 +286,7 @@ fn without_timestamp(body: &str) -> String {
 /// The frozen `/vehicle/v1` data-read body, byte for byte but the read time:
 /// every member, in order, for a converted DID, a raw DID read and a backend
 /// item.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_legacy_tree_keeps_the_complete_did_response() {
     let server = server().await;

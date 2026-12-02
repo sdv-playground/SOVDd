@@ -14,17 +14,17 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde_json::Value;
-use sovd_api::{
-    create_router,
-    state::{Status as UpdateStatus, UpdateKey, UpdateState},
-    AppState,
-};
+#[cfg(feature = "legacy-tree")]
+use sovd_api::state::{Status as UpdateStatus, UpdateKey, UpdateState};
+use sovd_api::{create_router, AppState};
 use sovd_client::testing::TestServer;
 use sovd_core::{
     BackendError, BackendResult, Capabilities, DataValue, DiagnosticBackend, EntityInfo,
-    FaultFilter, FaultsResult, FlashProgress, FlashState as CoreFlashState, FlashStatus, HeldPart,
-    HeldState, HeldUpdate, OperationExecution, OperationInfo, PackageStream, ParameterInfo,
+    FaultFilter, FaultsResult, FlashProgress, FlashState as CoreFlashState, FlashStatus,
+    HeldUpdate, OperationExecution, OperationInfo, PackageStream, ParameterInfo,
 };
+#[cfg(feature = "legacy-tree")]
+use sovd_core::{HeldPart, HeldState};
 
 // ---------------------------------------------------------------------------
 // Mock backend with enough surface area to drive the /updates wire
@@ -422,6 +422,7 @@ async fn spawn_with_state(shape: &'static str) -> (TestServer, Arc<MockBackend>,
     (server, backend, state)
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn spawn_two_components() -> (TestServer, Arc<MockBackend>) {
     let mut backends = HashMap::new();
     let dev1 = Arc::new(MockBackend::new("dev1", "banked"));
@@ -439,6 +440,7 @@ async fn spawn_two_components() -> (TestServer, Arc<MockBackend>) {
 
 /// Spawn a server whose `dev1` backend has a gateway-style child
 /// sub-entity `childecu` — used by the C-073 gateway-child test.
+#[cfg(feature = "legacy-tree")]
 async fn spawn_with_child() -> TestServer {
     let child = Arc::new(MockBackend::new("childecu", "singleshot"));
     let backend = Arc::new(MockBackend::with_child("dev1", "singleshot", Some(child)));
@@ -453,6 +455,7 @@ fn http() -> reqwest::Client {
     reqwest::Client::new()
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn open_update(server: &TestServer) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = format!("update-{}", NEXT.fetch_add(1, Ordering::Relaxed));
@@ -468,6 +471,7 @@ async fn open_update(server: &TestServer) -> String {
     body["update_id"].as_str().unwrap().to_string()
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn upload_part(server: &TestServer, update_id: &str, part_id: &str, data: &[u8]) {
     // Percent-encode part_id since SUIT URIs contain '#' which is the
     // URL fragment delimiter; matches the sovd-client behaviour.
@@ -493,6 +497,7 @@ async fn put(server: &TestServer, path: &str) -> reqwest::Response {
     http().put(url).send().await.expect("put")
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn get_status(server: &TestServer, update_id: &str) -> Value {
     let url = format!(
         "{}/vehicle/v1/components/dev1/updates/{}/status",
@@ -504,6 +509,7 @@ async fn get_status(server: &TestServer, update_id: &str) -> Value {
     resp.json().await.unwrap()
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn poll_terminal(server: &TestServer, update_id: &str) -> Value {
     for _ in 0..200 {
         let body = get_status(server, update_id).await;
@@ -519,6 +525,7 @@ async fn poll_terminal(server: &TestServer, update_id: &str) -> Value {
 // Tests
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn singleshot_prepare_execute_round_trip() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -551,6 +558,7 @@ async fn singleshot_prepare_execute_round_trip() {
     assert!(executed.get("error").is_none());
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn banked_prepare_execute_round_trip() {
     let (server, _backend) = spawn_with("banked").await;
@@ -579,6 +587,7 @@ async fn banked_prepare_execute_round_trip() {
     assert_eq!(executed["status"], "completed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn prepare_failure_surfaces_in_status() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -600,6 +609,7 @@ async fn prepare_failure_surfaces_in_status() {
     assert!(err["message"].as_str().unwrap().contains("forced failure"));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn execute_requires_prepare_completed() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -613,6 +623,7 @@ async fn execute_requires_prepare_completed() {
     assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn status_body_shape_matches_table_270() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -631,6 +642,7 @@ async fn status_body_shape_matches_table_270() {
 // Phase B — orchestrated extension
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 async fn prepare_and_orchestrated_execute(server: &TestServer, id: &str) {
     let resp = put(
         server,
@@ -651,6 +663,7 @@ async fn prepare_and_orchestrated_execute(server: &TestServer, id: &str) {
     assert_eq!(resp.status(), reqwest::StatusCode::ACCEPTED);
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn wait_for_substate(server: &TestServer, id: &str, want: &str) -> Value {
     for _ in 0..200 {
         let body = get_status(server, id).await;
@@ -667,6 +680,7 @@ async fn wait_for_substate(server: &TestServer, id: &str, want: &str) -> Value {
     panic!("substate never reached {want}");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn orchestrated_banked_commit_requires_post_reboot_activation() {
     let (server, backend) = spawn_with("banked").await;
@@ -705,6 +719,7 @@ async fn orchestrated_banked_commit_requires_post_reboot_activation() {
     assert_eq!(*backend.flash_state.lock(), CoreFlashState::Committed);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn orchestrated_banked_rollback_round_trip() {
     let (server, backend) = spawn_with("banked").await;
@@ -731,6 +746,7 @@ async fn orchestrated_banked_rollback_round_trip() {
     assert_eq!(*backend.flash_state.lock(), CoreFlashState::RolledBack);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn orchestrated_banked_commit_rejects_verifying_without_consuming_verdict() {
     let (server, backend) = spawn_with("banked").await;
@@ -759,6 +775,7 @@ async fn orchestrated_banked_commit_rejects_verifying_without_consuming_verdict(
     assert_eq!(poll_terminal(&server, &id).await["status"], "failed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn orchestrated_banked_commit_propagates_activation_query_error() {
     let (server, backend) = spawn_with("banked").await;
@@ -791,6 +808,7 @@ async fn orchestrated_banked_commit_propagates_activation_query_error() {
     assert_eq!(poll_terminal(&server, &id).await["status"], "completed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn unknown_commit_id_returns_404_before_activation_query_error() {
     let (server, backend) = spawn_with("banked").await;
@@ -804,6 +822,7 @@ async fn unknown_commit_id_returns_404_before_activation_query_error() {
     assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn opposing_verdicts_cannot_both_be_accepted() {
     let (server, backend) = spawn_with("banked").await;
@@ -845,6 +864,7 @@ async fn opposing_verdicts_cannot_both_be_accepted() {
     assert_eq!(poll_terminal(&server, &id).await["status"], "failed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn orchestrated_banked_waits_for_verdict_without_time_limit() {
     let (server, backend) = spawn_with("banked").await;
@@ -873,6 +893,7 @@ async fn orchestrated_banked_waits_for_verdict_without_time_limit() {
     assert_eq!(*backend.flash_state.lock(), CoreFlashState::Committed);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_ota_commit_rejected_when_not_awaiting_verdict() {
     let (server, _backend) = spawn_with("banked").await;
@@ -887,6 +908,7 @@ async fn x_ota_commit_rejected_when_not_awaiting_verdict() {
     assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn orchestrated_on_singleshot_falls_through_to_standard() {
     // Singleshot has no trial phase; the query parameter is silently
@@ -941,6 +963,7 @@ async fn discovery_endpoint_lists_vendor_extensions() {
 // Phase C — FlashClient driving the spec wire end-to-end
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 fn flash_client_for(server: &TestServer) -> sovd_client::FlashClient {
     let cfg = sovd_client::flash::FlashConfig::builder(server.base_url())
         .component_id("dev1")
@@ -950,6 +973,7 @@ fn flash_client_for(server: &TestServer) -> sovd_client::FlashClient {
     sovd_client::FlashClient::new(cfg).expect("flash client")
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn flash_client_drives_singleshot_via_prepare_execute() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -966,6 +990,7 @@ async fn flash_client_drives_singleshot_via_prepare_execute() {
     assert_eq!(executed.status, "completed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn flash_client_drives_banked_orchestrated_then_spec_commit() {
     let (server, backend) = spawn_with("banked").await;
@@ -998,6 +1023,7 @@ async fn flash_client_drives_banked_orchestrated_then_spec_commit() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn flash_client_drives_banked_orchestrated_then_spec_rollback() {
     let (server, backend) = spawn_with("banked").await;
@@ -1023,6 +1049,7 @@ async fn flash_client_drives_banked_orchestrated_then_spec_rollback() {
     assert_eq!(*backend.flash_state.lock(), CoreFlashState::RolledBack);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn flash_client_automated_runs_prepare_then_execute() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1035,6 +1062,7 @@ async fn flash_client_automated_runs_prepare_then_execute() {
     assert_eq!(final_status.status, "completed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn flash_client_propagates_prepare_failure() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -1053,6 +1081,7 @@ async fn flash_client_propagates_prepare_failure() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn flash_client_spec_status_carries_table_270_shape() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1065,6 +1094,7 @@ async fn flash_client_spec_status_carries_table_270_shape() {
     assert!(body.substate.is_none());
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn executions_wire_is_gone() {
     // The F.D8b vendor /executions{action} wire was retired in
@@ -1110,6 +1140,7 @@ async fn get_json(server: &TestServer, path: &str) -> (reqwest::StatusCode, Valu
 /// C-063: `GET {entity}/docs` returns 200 with an OpenAPI 3.1.0 doc whose
 /// `paths` are scoped to that entity path, and is a strict subset of the
 /// global `/vehicle/v1/docs`.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn scoped_docs_are_path_scoped_subset_of_global() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1169,6 +1200,7 @@ async fn scoped_docs_are_path_scoped_subset_of_global() {
 
 /// Unit-level check of the scoping builder independent of HTTP, asserting
 /// the prefix invariant and that scoping strictly narrows the path set.
+#[cfg(feature = "legacy-tree")]
 #[test]
 fn build_capability_doc_scopes_to_component_prefix() {
     use sovd_api::handlers::meta::build_capability_doc;
@@ -1200,6 +1232,7 @@ fn build_capability_doc_scopes_to_component_prefix() {
 /// document and are scoped by the SAME path-template matching as native paths.
 /// Neutral — the `x-vendor-*` names are the embedder's; SOVDd attaches no
 /// meaning to them.
+#[cfg(feature = "legacy-tree")]
 #[test]
 fn injected_capability_extension_appears_and_scopes() {
     use sovd_api::handlers::meta::{build_capability_doc, build_capability_doc_ext};
@@ -1245,6 +1278,7 @@ fn injected_capability_extension_appears_and_scopes() {
 /// declares `security` plus a bearer `securityScheme` — for both the
 /// global and scoped docs. Token enforcement is the deferred auth slice;
 /// the doc declares the intended mechanism per §5.4.4.
+#[cfg(feature = "legacy-tree")]
 #[test]
 fn build_capability_doc_declares_security() {
     use sovd_api::handlers::meta::build_capability_doc;
@@ -1274,6 +1308,7 @@ fn build_capability_doc_declares_security() {
 
 /// Create a cyclic subscription on `dev1` for `resource`, returning the
 /// raw response so the caller can assert the status / read the body.
+#[cfg(feature = "legacy-tree")]
 async fn create_subscription(server: &TestServer, resource: &str) -> reqwest::Response {
     let url = format!(
         "{}/vehicle/v1/components/dev1/cyclic-subscriptions",
@@ -1291,6 +1326,7 @@ async fn create_subscription(server: &TestServer, resource: &str) -> reqwest::Re
 /// `GET …/cyclic-subscriptions/{id}` with `Accept: text/event-stream`
 /// returns SSE with `Content-Type: text/event-stream` — there is no
 /// separate non-standard `streams` resource.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn sse_subscription_stream_carries_event_stream_ct() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1345,6 +1381,7 @@ async fn sse_subscription_stream_carries_event_stream_ct() {
 /// C-025 content negotiation: `GET …/cyclic-subscriptions/{id}` WITHOUT
 /// the SSE `Accept` returns the subscription *details* (JSON), not the
 /// event stream.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn cyclic_subscription_get_without_sse_accept_returns_details() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1381,6 +1418,7 @@ async fn cyclic_subscription_get_without_sse_accept_returns_details() {
 /// `GET/.../streams` + `GET/.../streams/{id}` 404, `POST /discovery`
 /// 404, and `…/modes/link` 404/405. Only standardized collection /
 /// resource names appear on the entity (Tables 8 & 10).
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn retired_nonstandard_names_are_gone() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1441,6 +1479,7 @@ async fn retired_nonstandard_names_are_gone() {
 
 /// C-073: a valid direct resource (a GET-able parameter on the addressed
 /// entity) is accepted → 201.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn cyclic_subscription_valid_direct_resource_201() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1453,6 +1492,7 @@ async fn cyclic_subscription_valid_direct_resource_201() {
 
 /// C-073: a resource that resolves to nothing on the entity is rejected
 /// with 4xx (400 incomplete-request) — not silently accepted.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn cyclic_subscription_bogus_resource_4xx() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1469,6 +1509,7 @@ async fn cyclic_subscription_bogus_resource_4xx() {
 
 /// C-073 + regression for `aad70a4`: a gateway-child resource
 /// (`child/param`) still resolves via the sub-entity and is accepted → 201.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn cyclic_subscription_gateway_child_resource_201() {
     let server = spawn_with_child().await;
@@ -1495,6 +1536,7 @@ async fn cyclic_subscription_gateway_child_resource_201() {
 /// C-005: `/version-info` derives its `sovd_info` array (§7.4.2 Table 36)
 /// from the shared `API_VERSIONS` source of truth (/v1 then /vehicle/v1, both
 /// @ SemVer 1.1.0).
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn version_info_lists_all_supported_versions() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -1548,11 +1590,13 @@ async fn version_info_is_sourced_from_shared_definition() {
 // reserved-char ids.
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 async fn register(server: &TestServer, body: Value) -> reqwest::Response {
     let url = format!("{}/vehicle/v1/components/dev1/updates", server.base_url());
     http().post(url).json(&body).send().await.expect("register")
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn registration_without_an_id_is_refused() {
     let (server, _backend) = spawn_with("banked").await;
@@ -1572,6 +1616,7 @@ async fn registration_without_an_id_is_refused() {
 /// filtered by `origin` (Table 254/255). `remote` (the default) lists nothing
 /// on SOVDd; `proximity` / custom `x-<ext>-` list the staged ids; `x-sovd-`
 /// → 400.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn list_updates_is_string_catalog_filtered_by_origin() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1620,6 +1665,7 @@ async fn list_updates_is_string_catalog_filtered_by_origin() {
 /// §7.18.3 Table 261: `GET /updates/{id}` returns the package detail (mandatory
 /// id/update_name/size), not the old session body. `size` is derived from the
 /// uploaded parts.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn get_update_returns_table_261_detail() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1644,6 +1690,7 @@ async fn get_update_returns_table_261_detail() {
 
 /// Declared Table 261 fields in the register `manifest` are reflected by the
 /// default describer.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn get_update_detail_reflects_declared_fields() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1670,6 +1717,7 @@ async fn get_update_detail_reflects_declared_fields() {
 }
 
 /// A client-declared id is the stable catalog key (URL id + Table 261 `id`).
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn register_with_declared_id_is_stable_key() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1686,6 +1734,7 @@ async fn register_with_declared_id_is_stable_key() {
 
 /// `autonomous` is reserved (§7.18.1.5): not registrable (400) and reported as
 /// not-applicable on read (404) since SOVDd does not self-select.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn autonomous_is_reserved() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1702,6 +1751,7 @@ async fn autonomous_is_reserved() {
 
 /// Re-registering an in-progress package id conflicts (409
 /// update-process-in-progress, C-111).
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn repost_active_id_conflicts() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1723,6 +1773,7 @@ async fn repost_active_id_conflicts() {
 
 /// Re-registering an untouched/terminal id replaces it (idempotent re-open) —
 /// the replaceable branch of the collision check.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn repost_untouched_id_replaces() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -1741,6 +1792,7 @@ async fn repost_untouched_id_replaces() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn concurrent_same_key_registration_has_one_winner() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -1782,6 +1834,7 @@ async fn concurrent_same_key_registration_has_one_winner() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn failed_registration_cleans_only_its_own_reservation() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -1840,6 +1893,7 @@ async fn failed_registration_cleans_only_its_own_reservation() {
     assert_eq!(body["id"], id);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn stale_upload_does_not_mutate_reregistered_entry() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -1907,6 +1961,7 @@ async fn stale_upload_does_not_mutate_reregistered_entry() {
     assert!(body["items"].as_array().unwrap().is_empty());
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn prepare_cannot_race_an_in_flight_upload() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -1959,6 +2014,7 @@ async fn prepare_cannot_race_an_in_flight_upload() {
     assert_eq!(poll_terminal(&server, &id).await["status"], "completed");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn delete_does_not_remove_a_reregistered_incarnation() {
     let (server, backend) = spawn_with("singleshot").await;
@@ -2008,6 +2064,7 @@ async fn delete_does_not_remove_a_reregistered_incarnation() {
     assert_eq!(body["id"], id);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn old_prepare_task_cannot_mutate_a_replacement() {
     let (server, backend, state) = spawn_with_state("singleshot").await;
@@ -2060,6 +2117,7 @@ async fn old_prepare_task_cannot_mutate_a_replacement() {
     assert_eq!(entry.step.as_deref(), Some("replacement"));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn equal_update_ids_are_independent_across_components() {
     let (server, dev1_backend) = spawn_two_components().await;
@@ -2179,6 +2237,7 @@ async fn equal_update_ids_are_independent_across_components() {
 
 /// A package id carrying reserved chars (`#`) round-trips: the Location/href is
 /// percent-encoded, and the encoded path resolves to the raw stored id.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn reserved_char_id_round_trips_encoded() {
     let (server, _b) = spawn_with("singleshot").await;
@@ -2221,11 +2280,13 @@ async fn reserved_char_id_round_trips_encoded() {
 // x-update aliases (verdict verb, state projection, capability)
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 fn x_update_path(id: &str, verb: &str) -> String {
     format!("/vehicle/v1/components/dev1/updates/{id}/{verb}")
 }
 
 /// Banked server with an update driven to the awaiting-verdict point.
+#[cfg(feature = "legacy-tree")]
 async fn banked_awaiting_verdict() -> (TestServer, Arc<MockBackend>, String) {
     let (server, backend) = spawn_with("banked").await;
     let id = open_update(&server).await;
@@ -2236,6 +2297,7 @@ async fn banked_awaiting_verdict() -> (TestServer, Arc<MockBackend>, String) {
     (server, backend, id)
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_commit_mirrors_x_ota_commit() {
     let (server, backend, id) = banked_awaiting_verdict().await;
@@ -2265,6 +2327,7 @@ async fn x_update_commit_mirrors_x_ota_commit() {
     assert_eq!(*backend.flash_state.lock(), CoreFlashState::Committed);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_rollback_accepted_while_executing_awaits_the_restart() {
     // The execute itself is done and paused for its verdict, but the
@@ -2285,6 +2348,7 @@ async fn x_update_rollback_accepted_while_executing_awaits_the_restart() {
     assert_eq!(*backend.flash_state.lock(), CoreFlashState::RolledBack);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_rollback_from_executed() {
     let (server, backend, id) = banked_awaiting_verdict().await;
@@ -2306,6 +2370,7 @@ async fn x_update_rollback_from_executed() {
     assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_repeated_verdict_is_accepted_and_rollback_after_commit_is_refused() {
     let (server, backend, id) = banked_awaiting_verdict().await;
@@ -2336,6 +2401,7 @@ async fn x_update_repeated_verdict_is_accepted_and_rollback_after_commit_is_refu
     assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_verdicts_rejected_before_execute() {
     let (server, _backend) = spawn_with("banked").await;
@@ -2347,6 +2413,7 @@ async fn x_update_verdicts_rejected_before_execute() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_state_through_prepare_on_banked() {
     let (server, _backend) = spawn_with("banked").await;
@@ -2382,6 +2449,7 @@ async fn x_update_state_through_prepare_on_banked() {
     assert_eq!(body["x-update"]["state"], "EXECUTING");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn x_update_state_singleshot_ends_committed() {
     let (server, _backend) = spawn_with("singleshot").await;
@@ -2405,6 +2473,7 @@ async fn x_update_state_singleshot_ends_committed() {
     assert_eq!(body["x-update"]["state"], "COMMITTED");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn component_advertises_x_update_verdict_capability() {
     for (shape, want) in [("banked", true), ("singleshot", false)] {
@@ -2423,6 +2492,7 @@ async fn component_advertises_x_update_verdict_capability() {
 // Backend hooks: the update id and the part id reach the backend
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn register_sends_the_update_id_to_the_backend() {
     let (server, backend) = spawn_with("banked").await;
@@ -2435,6 +2505,7 @@ async fn register_sends_the_update_id_to_the_backend() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn register_fails_when_the_backend_refuses_the_update_id() {
     let (server, backend) = spawn_with("banked").await;
@@ -2458,6 +2529,7 @@ async fn register_fails_when_the_backend_refuses_the_update_id() {
     assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn register_succeeds_when_the_backend_does_not_support_update_ids() {
     let (server, backend) = spawn_with("banked").await;
@@ -2468,6 +2540,7 @@ async fn register_succeeds_when_the_backend_does_not_support_update_ids() {
     assert_eq!(st, reqwest::StatusCode::OK);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn a_part_upload_names_the_part_to_the_backend() {
     let (server, backend) = spawn_with("banked").await;
@@ -2485,6 +2558,7 @@ async fn a_part_upload_names_the_part_to_the_backend() {
 // Updates the executor holds
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 fn held(id: &str, state: HeldState, parts: &[(&str, u64)]) -> HeldUpdate {
     HeldUpdate {
         id: id.into(),
@@ -2501,6 +2575,7 @@ fn held(id: &str, state: HeldState, parts: &[(&str, u64)]) -> HeldUpdate {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn listing_merges_held_updates_once() {
     let (server, backend) = spawn_with("banked").await;
@@ -2519,6 +2594,7 @@ async fn listing_merges_held_updates_once() {
     assert_eq!(body["items"], serde_json::json!(["pkg-both", "pkg-held"]));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn listing_fails_when_the_executor_cannot_report_held_updates() {
     let (server, backend) = spawn_with("banked").await;
@@ -2531,6 +2607,7 @@ async fn listing_fails_when_the_executor_cannot_report_held_updates() {
     assert_eq!(st, reqwest::StatusCode::SERVICE_UNAVAILABLE);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn a_held_only_update_is_described_reported_and_its_parts_listed() {
     let (server, backend) = spawn_with("banked").await;
@@ -2577,6 +2654,7 @@ async fn a_held_only_update_is_described_reported_and_its_parts_listed() {
     assert_eq!(st, reqwest::StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn held_state_maps_to_phase_status_and_x_update_state() {
     let (server, backend) = spawn_with("banked").await;
@@ -2594,6 +2672,7 @@ async fn held_state_maps_to_phase_status_and_x_update_state() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn verbs_on_a_held_only_update_are_404() {
     let (server, backend) = spawn_with("banked").await;
@@ -2604,6 +2683,7 @@ async fn verbs_on_a_held_only_update_are_404() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn registered_parts_report_present_by_name() {
     let (server, backend) = spawn_with("banked").await;
@@ -2691,6 +2771,7 @@ async fn put_part(server: &TestServer, path: &str, mimetype: Option<&str>, data:
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn get_part(server: &TestServer, path: &str) -> reqwest::Response {
     http()
         .get(format!("{}{path}", server.base_url()))
@@ -2699,6 +2780,7 @@ async fn get_part(server: &TestServer, path: &str) -> reqwest::Response {
         .unwrap()
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn uploaded_part_reads_back_on_v1_only() {
     let (server, _backend) = spawn_with("banked").await;
@@ -2747,6 +2829,7 @@ async fn uploaded_part_reads_back_on_v1_only() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn part_read_back_is_documented_on_v1_only() {
     let (server, _backend) = spawn_with("banked").await;
@@ -2764,6 +2847,7 @@ async fn part_read_back_is_documented_on_v1_only() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn reading_back_an_unknown_part_or_update_is_404() {
     let (server, _backend) = spawn_with("banked").await;
@@ -2793,6 +2877,7 @@ async fn reading_back_an_unknown_part_or_update_is_404() {
     assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn reading_back_a_part_the_backend_no_longer_keeps_is_404() {
     let (server, backend) = spawn_with("banked").await;
@@ -2804,6 +2889,7 @@ async fn reading_back_a_part_the_backend_no_longer_keeps_is_404() {
     assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn reading_back_without_backend_support_is_501() {
     let (server, backend) = spawn_with("banked").await;
@@ -3010,6 +3096,7 @@ async fn v1_execute_ordering_404_then_400_then_state_checks() {
 
 /// The legacy tree keeps main's standard mode: a banked execute without the
 /// control mode runs to activation and ends at execute/completed.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_execute_without_orchestrated_is_unchanged() {
     let (server, backend) = spawn_with("banked").await;
@@ -3074,6 +3161,7 @@ async fn v1_automated_is_not_supported() {
     assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn execute_takes_no_parameter_on_v1() {
     let (server, _backend) = spawn_with("banked").await;

@@ -50,6 +50,7 @@ pub struct EcuResetExecution {
 }
 
 /// Status returned from the legacy `GET .../status/restart/{exec_id}` stub.
+#[cfg(feature = "legacy-tree")]
 #[derive(Debug, Serialize)]
 pub struct EcuResetExecutionStatus {
     pub status: OperationStatus,
@@ -183,6 +184,7 @@ fn location_header(href: &str) -> Result<HeaderValue, ApiError> {
 /// the outcome reported by the PUT — any well-formed `exec_id` reads
 /// `completed`, even for a reset that was only `running` at PUT time.
 /// Use `GET {entity}/status` to verify a reset took effect.
+#[cfg(feature = "legacy-tree")]
 pub async fn status_restart_execution(
     Path((_component_id, exec_id)): Path<(String, String)>,
 ) -> Json<EcuResetExecutionStatus> {
