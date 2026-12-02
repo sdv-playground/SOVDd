@@ -304,7 +304,7 @@ restart and the verdict.
 ## Not in this version
 
 - Pulling parts: an entity stating that its executor can fetch an update's parts itself, from the
-  URIs the manifest names (declared, not served: [x-update-transfer.md](x-update-transfer.md)).
+  URIs the manifest names (capability served: [x-update-transfer.md](x-update-transfer.md)).
 - Executors that need a verdict refusing `automated` with 409 under `/vehicle/v1`.
 - Retiring the x-ota names.
 - Adopting a re-registration the executor still holds.

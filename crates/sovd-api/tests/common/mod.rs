@@ -14,7 +14,7 @@ use sovd_client::testing::TestServer;
 use sovd_core::{
     BackendError, BackendResult, Capabilities, DataValue, DiagnosticBackend, EntityInfo, Fault,
     FaultFilter, FaultSeverity, FaultsResult, FlashProgress, FlashState, FlashStatus,
-    OperationExecution, OperationInfo, PackageStream, ParameterInfo, VerdictScope,
+    OperationExecution, OperationInfo, PackageStream, ParameterInfo, TransferMode, VerdictScope,
 };
 
 // ---------------------------------------------------------------------------
@@ -257,6 +257,7 @@ pub struct BankedBackend {
     pub info: EntityInfo,
     pub capabilities: Capabilities,
     pub scope: VerdictScope,
+    pub transfer: Vec<TransferMode>,
     pub flash_state: Mutex<FlashState>,
     pub next_id: Mutex<u64>,
 }
@@ -277,6 +278,7 @@ impl BankedBackend {
                 ..Default::default()
             },
             scope,
+            transfer: vec![TransferMode::Push],
             flash_state: Mutex::new(FlashState::Transferring),
             next_id: Mutex::new(0),
         }
@@ -296,6 +298,9 @@ impl DiagnosticBackend for BankedBackend {
     }
     fn verdict_scope(&self) -> VerdictScope {
         self.scope
+    }
+    fn update_transfer(&self) -> Vec<TransferMode> {
+        self.transfer.clone()
     }
     async fn list_parameters(&self) -> BackendResult<Vec<ParameterInfo>> {
         Ok(Vec::new())

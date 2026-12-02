@@ -372,6 +372,16 @@ pub enum VerdictScope {
     Node,
 }
 
+/// How an update's parts can reach this entity's executor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferMode {
+    /// The client uploads the part to the update's bulk-data collection.
+    Push,
+    /// The executor fetches the part itself, from the URI the manifest names.
+    Pull,
+}
+
 /// What an ECU reset did, as reported by [`DiagnosticBackend::ecu_reset_outcome`].
 ///
 /// `power_down_time` is the UDS 0x11 power-down time in seconds, if any.
@@ -1105,6 +1115,13 @@ pub trait DiagnosticBackend: Send + Sync {
         VerdictScope::Update
     }
 
+    /// The transfer modes this entity's executor supports, preferred first.
+    /// The default takes pushes only. Must not be empty: the list is served
+    /// as returned.
+    fn update_transfer(&self) -> Vec<TransferMode> {
+        vec![TransferMode::Push]
+    }
+
     /// Get status of a flash transfer
     async fn get_flash_status(&self, transfer_id: &str) -> BackendResult<FlashStatus> {
         let _ = transfer_id;
@@ -1619,5 +1636,14 @@ mod held_update_tests {
     fn verdict_scope_defaults_to_update() {
         assert_eq!(VerdictScope::default(), VerdictScope::Update);
         assert_eq!(plain().verdict_scope(), VerdictScope::Update);
+    }
+
+    #[test]
+    fn update_transfer_defaults_to_push() {
+        assert_eq!(plain().update_transfer(), vec![TransferMode::Push]);
+        assert_eq!(
+            serde_json::to_value([TransferMode::Pull, TransferMode::Push]).unwrap(),
+            serde_json::json!(["pull", "push"])
+        );
     }
 }
