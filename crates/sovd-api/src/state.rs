@@ -172,6 +172,10 @@ pub struct UpdatesEntry {
     /// `Some` when `PUT /execute?x-ota-control=orchestrated` runs
     /// and the task pauses at `substate=awaiting-verdict`.
     pub verdict_tx: Option<tokio::sync::watch::Sender<Verdict>>,
+    /// Whether the verdict's `commit_flash` / `rollback_flash` succeeded;
+    /// written by the execute task with its final state after a verdict and
+    /// read by [`AppState::deliver_verdict`]. Not on the wire.
+    pub(crate) verdict_succeeded: bool,
 }
 
 /// Subset of `GenericError` (sovd-core) carried in `UpdatesEntry.error`.
@@ -279,8 +283,8 @@ pub enum Verdict {
 pub enum WaitingVerdict {
     /// No update of the component waits for a verdict: none is registered,
     /// it has already settled (or another delivery claimed it first), or the
-    /// process restarted and holds no entry. The caller acts on the backend
-    /// itself.
+    /// process restarted and holds no entry; none is executing either (that
+    /// is a `Conflict`). The caller acts on the backend itself.
     NoneWaiting,
     /// The waiting updates took the verdict and their tasks have settled it;
     /// one item per update, never empty.
@@ -299,6 +303,9 @@ pub struct SettledUpdate {
     /// commit, `x-ota-verdict-rollback` for a rollback (its message says
     /// whether `rollback_flash` failed); `None` for a commit that succeeded.
     pub error: Option<UpdateError>,
+    /// Whether the verdict was carried out: `commit_flash` succeeded (the
+    /// state is `Committed`) or `rollback_flash` did.
+    pub succeeded: bool,
 }
 
 impl Status {
@@ -628,6 +635,10 @@ impl AppState {
     /// `commit_flash` / `rollback_flash` act on the whole component); each
     /// takes the verdict and is reported.
     ///
+    /// While an update of the component is still executing (its execute
+    /// task has not yet reached `awaiting-verdict`) the call is
+    /// `ApiError::Conflict` and nothing is claimed, also when others wait:
+    /// acting on the backend directly then would race that task.
     /// `Commit` requires the backend's activation state `Activated`, else
     /// `ApiError::Conflict` and nothing is claimed; `Rollback` has no
     /// precondition; `Pending` is `ApiError::BadRequest`. Of two concurrent
