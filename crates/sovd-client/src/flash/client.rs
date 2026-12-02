@@ -58,6 +58,7 @@ const PART_SEGMENT_ENCODE: &AsciiSet = &CONTROLS
 use super::config::FlashConfig;
 use super::types::*;
 use crate::paths::{Dialect, Paths};
+use crate::VerdictScope;
 
 /// SOVD update client.
 #[derive(Debug, Clone)]
@@ -150,7 +151,8 @@ pub struct UpdateStatusBody {
     #[serde(default, rename = "x-ota-reset-kind")]
     pub reset_kind: Option<sovd_core::ResetKind>,
     /// Vendor extension: the x-update view (verb-named state + reset
-    /// kind). Absent on servers that haven't migrated → `None`.
+    /// kind; under `/v1` also target and verdict scope). Absent on servers
+    /// that haven't migrated → `None`.
     #[serde(rename = "x-update", default)]
     pub x_update: Option<XUpdateStatus>,
 }
@@ -164,6 +166,13 @@ pub struct XUpdateStatus {
     /// `none` | `component` | `node`.
     #[serde(default)]
     pub reset_kind: Option<String>,
+    /// The component the update is registered on. Served under `/v1` only.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// How the update is settled: [`VerdictScope::Node`] means by the node
+    /// operation, a per-update verdict is refused. Served under `/v1` only.
+    #[serde(default)]
+    pub verdict_scope: Option<VerdictScope>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -180,6 +189,14 @@ impl UpdateStatusBody {
     }
     pub fn is_awaiting_verdict(&self) -> bool {
         self.substate.as_deref() == Some("awaiting-verdict")
+    }
+    /// `x-update.verdict_scope`, when the server states it (`/v1` only).
+    pub fn verdict_scope(&self) -> Option<&VerdictScope> {
+        self.x_update.as_ref()?.verdict_scope.as_ref()
+    }
+    /// `x-update.target`, when the server states it (`/v1` only).
+    pub fn target(&self) -> Option<&str> {
+        self.x_update.as_ref()?.target.as_deref()
     }
 }
 
@@ -1007,7 +1024,7 @@ impl FlashClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{package_id_from, FlashClient, FlashConfig};
+    use super::{package_id_from, FlashClient, FlashConfig, UpdateStatusBody, VerdictScope};
 
     #[test]
     fn bearer_ctor_emits_authorization_bearer() {
@@ -1054,5 +1071,47 @@ mod tests {
         assert_eq!(package_id_from("Kernel", ""), "kernel");
         // all-empty → "" (server then mints a UUID)
         assert_eq!(package_id_from("", ""), "");
+    }
+
+    /// A `/v1` status body: `x-update` names the target and the verdict scope.
+    #[test]
+    fn v1_status_carries_target_and_verdict_scope() {
+        let body: UpdateStatusBody = serde_json::from_str(
+            r#"{"phase":"execute","status":"completed","x-update":{"state":"EXECUTED",
+                "reset_kind":"node","target":"vm1","verdict_scope":"node"}}"#,
+        )
+        .unwrap();
+        assert_eq!(body.verdict_scope(), Some(&VerdictScope::Node));
+        assert_eq!(body.target(), Some("vm1"));
+        let x = body.x_update.unwrap();
+        assert_eq!(x.reset_kind.as_deref(), Some("node"));
+    }
+
+    /// A legacy status body (no target, no scope) and one without `x-update` parse as before.
+    #[test]
+    fn legacy_status_has_no_target_or_verdict_scope() {
+        let body: UpdateStatusBody = serde_json::from_str(
+            r#"{"phase":"execute","status":"completed","x-update":{"state":"EXECUTED"}}"#,
+        )
+        .unwrap();
+        assert_eq!(body.x_update.as_ref().unwrap().state, "EXECUTED");
+        assert_eq!((body.verdict_scope(), body.target()), (None, None));
+        let bare: UpdateStatusBody =
+            serde_json::from_str(r#"{"phase":"prepare","status":"running"}"#).unwrap();
+        assert_eq!((bare.verdict_scope(), bare.target()), (None, None));
+    }
+
+    /// A scope this client does not know does not fail the status.
+    #[test]
+    fn unknown_verdict_scope_does_not_fail_the_status() {
+        let body: UpdateStatusBody = serde_json::from_str(
+            r#"{"phase":"execute","status":"completed",
+                "x-update":{"state":"EXECUTED","verdict_scope":"fleet"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            body.verdict_scope(),
+            Some(&VerdictScope::Other("fleet".into()))
+        );
     }
 }
