@@ -597,7 +597,8 @@ no trial: `… → Activated → commit_flash() → Complete`.
   manager, not by this crate; it hands each member's waiting update its verdict with
   `AppState::deliver_verdict`, which claims the same `watch` sender and returns once the execute
   task has settled the update (it awaits the sender's `closed()`: the task holds the only
-  receiver until it returns). A node-level data item such as `data/x-update-state` is the
+  receiver until it returns); it refuses while an update of the component is still in its execute
+  task before `awaiting-verdict`. A node-level data item such as `data/x-update-state` is the
   embedder's too, served on its own route or through its node-level data provider (§7.1). `GET /updates`, the detail, `status` and
   `bulk-data` also serve the updates the backend reports from `held_updates` but this server never
   registered (e.g. after a restart), read-only; bulk-data items carry `present`, matched by part name.

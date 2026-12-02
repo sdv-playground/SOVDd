@@ -265,6 +265,11 @@ pub struct BankedBackend {
     pub rollbacks: Mutex<usize>,
     /// Make `commit_flash` fail (the trial stays `Activated`).
     pub fail_commit: Mutex<bool>,
+    /// Make `rollback_flash` fail.
+    pub fail_rollback: Mutex<bool>,
+    /// When set, `activate` waits for a notification on it (an execute
+    /// held before `awaiting-verdict`).
+    pub activate_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl BankedBackend {
@@ -289,6 +294,8 @@ impl BankedBackend {
             commits: Mutex::new(0),
             rollbacks: Mutex::new(0),
             fail_commit: Mutex::new(false),
+            fail_rollback: Mutex::new(false),
+            activate_gate: Mutex::new(None),
         }
     }
 }
@@ -397,6 +404,10 @@ impl DiagnosticBackend for BankedBackend {
         Ok(())
     }
     async fn activate(&self) -> BackendResult<()> {
+        let gate = self.activate_gate.lock().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         *self.flash_state.lock() = FlashState::Activated;
         Ok(())
     }
@@ -410,6 +421,9 @@ impl DiagnosticBackend for BankedBackend {
     }
     async fn rollback_flash(&self) -> BackendResult<()> {
         *self.rollbacks.lock() += 1;
+        if *self.fail_rollback.lock() {
+            return Err(BackendError::Internal("rollback refused".into()));
+        }
         *self.flash_state.lock() = FlashState::RolledBack;
         Ok(())
     }

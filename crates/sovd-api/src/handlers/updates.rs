@@ -518,6 +518,7 @@ async fn register(
                 transfer_id: None,
                 task_handle: None,
                 verdict_tx: None,
+                verdict_succeeded: false,
             },
         );
         prior
@@ -1353,6 +1354,7 @@ async fn put_execute_inner(
                         entry.step = Some("commit_flash failed".into());
                         entry.substate = None;
                         entry.verdict_tx = None;
+                        entry.verdict_succeeded = false;
                         entry.error = Some(crate::state::UpdateError {
                             error_code: "update-execution-failed".into(),
                             message: format!("commit: {e}"),
@@ -1368,6 +1370,7 @@ async fn put_execute_inner(
                     entry.step = Some("completed".into());
                     entry.substate = None;
                     entry.verdict_tx = None;
+                    entry.verdict_succeeded = true;
                     entry.state = UpdateState::Committed;
                     entry.task_handle = None;
                 });
@@ -1382,6 +1385,7 @@ async fn put_execute_inner(
                     entry.status = Status::Failed;
                     entry.substate = None;
                     entry.verdict_tx = None;
+                    entry.verdict_succeeded = rb_result.is_ok();
                     entry.error = Some(crate::state::UpdateError {
                         error_code: "x-ota-verdict-rollback".into(),
                         message: match rb_result {
@@ -1401,6 +1405,7 @@ async fn put_execute_inner(
                     entry.status = Status::Failed;
                     entry.substate = None;
                     entry.verdict_tx = None;
+                    entry.verdict_succeeded = false;
                     entry.error = Some(crate::state::UpdateError {
                         error_code: "internal-server-error".into(),
                         message: "verdict channel woke without transition".into(),
@@ -1862,16 +1867,18 @@ pub(crate) async fn deliver_verdict(
             "a delivered verdict is Commit or Rollback".into(),
         ));
     }
-    let waiting: Vec<(UpdateKey, Uuid)> = state
-        .updates
-        .0
-        .lock()
-        .iter()
-        .filter(|(key, entry)| {
-            key.component_id() == component_id && awaits_verdict(entry, entry.registration_token)
-        })
-        .map(|(key, entry)| (key.clone(), entry.registration_token))
-        .collect();
+    let waiting: Vec<(UpdateKey, Uuid)> = {
+        let store = state.updates.0.lock();
+        refuse_executing(&store, component_id)?;
+        store
+            .iter()
+            .filter(|(key, entry)| {
+                key.component_id() == component_id
+                    && awaits_verdict(entry, entry.registration_token)
+            })
+            .map(|(key, entry)| (key.clone(), entry.registration_token))
+            .collect()
+    };
     if waiting.is_empty() {
         return Ok(WaitingVerdict::NoneWaiting);
     }
@@ -1896,6 +1903,8 @@ pub(crate) async fn deliver_verdict(
 
     let claimed: Vec<(UpdateKey, Uuid, tokio::sync::watch::Sender<Verdict>)> = {
         let mut store = state.updates.0.lock();
+        // An execute may have started while the activation state was read.
+        refuse_executing(&store, component_id)?;
         waiting
             .into_iter()
             .filter_map(|(key, token)| {
@@ -1932,9 +1941,33 @@ pub(crate) async fn deliver_verdict(
             update_id: key.update_id().to_string(),
             state: entry.state,
             error: entry.error.clone(),
+            succeeded: entry.verdict_succeeded,
         });
     }
     Ok(WaitingVerdict::Settled(settled))
+}
+
+/// `Conflict` if an update of `component_id` is still executing: put_execute
+/// sets execute/inProgress without a substate before it spawns the task, and
+/// the task leaves that only by setting `awaiting-verdict` or ending the
+/// phase (failed / completed). Its `task_handle` does not tell: it is set
+/// after the spawn and stays while the task waits for a verdict.
+fn refuse_executing(
+    store: &std::collections::HashMap<UpdateKey, UpdatesEntry>,
+    component_id: &str,
+) -> Result<(), ApiError> {
+    match store.iter().find(|(key, entry)| {
+        key.component_id() == component_id
+            && entry.phase == Phase::Execute
+            && entry.status == Status::InProgress
+            && entry.substate.is_none()
+    }) {
+        Some((key, _)) => Err(ApiError::Conflict(format!(
+            "update {} is still executing; a verdict can be delivered once it waits for one",
+            key.update_id()
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Whether `entry` is incarnation `token`, in `awaiting-verdict` and with its

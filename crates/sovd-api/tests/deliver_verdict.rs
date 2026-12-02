@@ -20,6 +20,7 @@ use sovd_api::state::{UpdateState, Verdict, WaitingVerdict};
 use sovd_api::{create_router, ApiError, AppState};
 use sovd_client::testing::TestServer;
 use sovd_core::{DiagnosticBackend, FlashState, VerdictScope};
+use tokio::sync::Notify;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -109,6 +110,22 @@ async fn poll_until(
 /// execute is) an update on `component` under `/v1`, until it awaits a
 /// verdict.
 async fn drive_to_awaiting_verdict(server: &TestServer, component: &str, id: &str) {
+    drive_to_prepared(server, component, id).await;
+    execute(server, component, id).await;
+    poll_until(server, component, id, |b| {
+        b["x-ota-substate"] == "awaiting-verdict"
+    })
+    .await;
+}
+
+async fn execute(server: &TestServer, component: &str, id: &str) {
+    let update = format!("/v1/components/{component}/updates/{id}");
+    let resp = send(server, reqwest::Method::PUT, &format!("{update}/execute")).await;
+    assert_eq!(resp.status(), reqwest::StatusCode::ACCEPTED);
+}
+
+/// Register, upload and prepare an update on `component` under `/v1`.
+async fn drive_to_prepared(server: &TestServer, component: &str, id: &str) {
     assert_eq!(
         register(server, component, id).await,
         reqwest::StatusCode::CREATED
@@ -129,12 +146,6 @@ async fn drive_to_awaiting_verdict(server: &TestServer, component: &str, id: &st
     })
     .await;
     assert_eq!(prepared["status"], "completed");
-    let resp = send(server, reqwest::Method::PUT, &format!("{update}/execute")).await;
-    assert_eq!(resp.status(), reqwest::StatusCode::ACCEPTED);
-    poll_until(server, component, id, |b| {
-        b["x-ota-substate"] == "awaiting-verdict"
-    })
-    .await;
 }
 
 /// The single settled update of `outcome`.
@@ -202,6 +213,7 @@ async fn rollback_settles_a_node_member() {
     );
     assert_eq!(settled.update_id, "u-rb");
     assert_eq!(settled.state, UpdateState::RolledBack);
+    assert!(settled.succeeded);
     let error = settled.error.expect("rollback error");
     assert_eq!(error.error_code, "x-ota-verdict-rollback");
     assert_eq!(error.message, "rolled back by orchestrator verdict");
@@ -228,6 +240,7 @@ async fn commit_settles_a_node_member() {
     assert_eq!(settled.update_id, "u-c");
     assert_eq!(settled.state, UpdateState::Committed);
     assert!(settled.error.is_none());
+    assert!(settled.succeeded);
     assert_eq!(counts(&f.member), (1, 0));
     assert_eq!(*f.member.flash_state.lock(), FlashState::Committed);
 
@@ -314,6 +327,7 @@ async fn failed_commit_is_settled() {
             .await
             .unwrap(),
     );
+    assert!(!settled.succeeded);
     let error = settled.error.expect("commit error");
     assert_eq!(error.error_code, "update-execution-failed");
     assert_eq!(error.message, "commit: Internal error: commit refused");
@@ -413,4 +427,117 @@ async fn unknown_component_and_pending() {
     let body = status(&f.server, "/v1", "solo", "u-p").await;
     assert_eq!(body["x-ota-substate"], "awaiting-verdict");
     assert_eq!(counts(&f.solo), (0, 0));
+}
+
+/// A failing `rollback_flash` is settled as `RolledBack` but not succeeded.
+#[tokio::test]
+async fn failed_rollback_is_settled() {
+    let f = spawn().await;
+    drive_to_awaiting_verdict(&f.server, "member", "u-rf").await;
+    *f.member.fail_rollback.lock() = true;
+    let settled = settled_one(
+        f.state
+            .deliver_verdict("member", Verdict::Rollback)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(settled.state, UpdateState::RolledBack);
+    assert!(!settled.succeeded);
+    let error = settled.error.expect("rollback error");
+    assert_eq!(error.error_code, "x-ota-verdict-rollback");
+    assert_eq!(
+        error.message,
+        "rollback_flash failed: Internal error: rollback refused"
+    );
+    assert_eq!(counts(&f.member), (0, 1));
+}
+
+fn assert_executing(outcome: Result<WaitingVerdict, ApiError>, id: &str) {
+    match outcome {
+        Err(ApiError::Conflict(message)) => assert_eq!(
+            message,
+            format!(
+                "update {id} is still executing; a verdict can be delivered once it waits for one"
+            )
+        ),
+        other => panic!("expected Conflict, got {other:?}"),
+    }
+}
+
+/// An update whose execute has not reached `awaiting-verdict` refuses the
+/// delivery and nothing is claimed; once it waits, the same call settles. A
+/// prepared update with no execute started does not refuse.
+#[tokio::test]
+async fn executing_update_refuses_until_it_waits() {
+    let f = spawn().await;
+    drive_to_prepared(&f.server, "solo", "u-x").await;
+    for verdict in [Verdict::Commit, Verdict::Rollback] {
+        assert!(matches!(
+            f.state.deliver_verdict("solo", verdict).await.unwrap(),
+            WaitingVerdict::NoneWaiting
+        ));
+    }
+
+    let gate = Arc::new(Notify::new());
+    *f.solo.activate_gate.lock() = Some(gate.clone());
+    execute(&f.server, "solo", "u-x").await;
+    for verdict in [Verdict::Commit, Verdict::Rollback] {
+        assert_executing(f.state.deliver_verdict("solo", verdict).await, "u-x");
+    }
+    let body = status(&f.server, "/v1", "solo", "u-x").await;
+    assert_eq!(body["status"], "inProgress");
+    assert!(body.get("x-ota-substate").is_none(), "{body}");
+    assert_eq!(counts(&f.solo), (0, 0));
+
+    gate.notify_one();
+    poll_until(&f.server, "solo", "u-x", |b| {
+        b["x-ota-substate"] == "awaiting-verdict"
+    })
+    .await;
+    let settled = settled_one(
+        f.state
+            .deliver_verdict("solo", Verdict::Rollback)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(settled.update_id, "u-x");
+    assert!(settled.succeeded);
+    assert_eq!(counts(&f.solo), (0, 1));
+}
+
+/// One update waits, another of the component is still executing: refused,
+/// all or nothing; the waiting one keeps waiting.
+#[tokio::test]
+async fn waiting_and_executing_refuses_all() {
+    let f = spawn().await;
+    drive_to_awaiting_verdict(&f.server, "solo", "u-w").await;
+    drive_to_prepared(&f.server, "solo", "u-x").await;
+    let gate = Arc::new(Notify::new());
+    *f.solo.activate_gate.lock() = Some(gate.clone());
+    execute(&f.server, "solo", "u-x").await;
+    for verdict in [Verdict::Commit, Verdict::Rollback] {
+        assert_executing(f.state.deliver_verdict("solo", verdict).await, "u-x");
+    }
+    let body = status(&f.server, "/v1", "solo", "u-w").await;
+    assert_eq!(body["x-ota-substate"], "awaiting-verdict");
+    assert_eq!(counts(&f.solo), (0, 0));
+
+    gate.notify_one();
+    poll_until(&f.server, "solo", "u-x", |b| {
+        b["x-ota-substate"] == "awaiting-verdict"
+    })
+    .await;
+    let WaitingVerdict::Settled(mut updates) = f
+        .state
+        .deliver_verdict("solo", Verdict::Rollback)
+        .await
+        .unwrap()
+    else {
+        panic!("expected Settled");
+    };
+    updates.sort_by(|a, b| a.update_id.cmp(&b.update_id));
+    let ids: Vec<_> = updates.iter().map(|u| u.update_id.as_str()).collect();
+    assert_eq!(ids, ["u-w", "u-x"]);
+    assert!(updates.iter().all(|u| u.succeeded));
+    assert_eq!(counts(&f.solo), (0, 2));
 }

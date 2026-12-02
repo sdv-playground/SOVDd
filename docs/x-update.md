@@ -185,8 +185,10 @@ Served by the embedding machine manager, not by this crate. Its node operation s
 members' waiting updates through this crate's `AppState::deliver_verdict` (a library call, no
 route): the verdict goes to each update of the component that waits for one after its execute
 (a rollback in EXECUTING or EXECUTED, a commit in EXECUTED only), and the call returns once the update has settled, so its status reads COMMITTED or ROLLED_BACK
-(FAILED if the commit failed) as after a per-update verdict. A component with no update waiting
-(none registered, or the server restarted) is reported as such, and the embedder acts on it
+(FAILED if the commit failed) as after a per-update verdict; each settled update says whether its
+commit or rollback succeeded. While an update of the component is still executing (before it waits
+for a verdict) the call is refused as a conflict and settles nothing. A component with no update
+waiting (none registered, or the server restarted) is reported as such, and the embedder acts on it
 directly.
 
 ## Delete
