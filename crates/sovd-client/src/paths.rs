@@ -2,10 +2,10 @@
 //!
 //! A server speaks one or both of two trees, and a client picks one with a [`Dialect`]:
 //!
-//! - [`Dialect::Legacy`] (the default): `/vehicle/v1`, flat. Every component is
+//! - `Dialect::Legacy` (the default): `/vehicle/v1`, flat. Every component is
 //!   `/vehicle/v1/components/{id}`, the node-level resources are `/vehicle/v1/{status|updates|..}`.
 //!   This is the tree every client spoke before dialects existed; its requests are unchanged.
-//! - [`Dialect::V1`]: the ISO 17978-3 tree `/v1`. A server that presents a node (a node server,
+//! - `Dialect::V1`: the ISO 17978-3 tree `/v1`. A server that presents a node (a node server,
 //!   see SOVDd `ARCHITECTURE.md` §7.1) serves `/v1` hierarchically only, and the client then uses
 //!   the node form for everything: a member is `/v1/components/{node}/subcomponents/{id}`, a
 //!   node-level resource `/v1/components/{node}/{status|updates|operations|data}...`. A server
@@ -14,44 +14,89 @@
 //!
 //! Which of the two `/v1` shapes applies is not a setting: [`SovdClient::with_dialect`] and
 //! [`FlashClient::with_dialect`] discover the node once (`GET /v1/components`, then
-//! `GET {item}/subcomponents`, see [`SovdClient::discover_node`]) and keep the result in the
+//! `GET {item}/subcomponents`, see `SovdClient::discover_node`) and keep the result in the
 //! client's [`Paths`]. A resolved `Paths` can be handed to further clients
 //! ([`SovdClient::with_paths`], [`FlashConfigBuilder::paths`]) without discovering again.
 //!
+//! # Build features
+//!
+//! Each dialect is a Cargo feature, `dialect-legacy` and `dialect-v1`; both are in `default`.
+//!
+//! - Both (the default): everything above.
+//! - `dialect-v1` only (`default-features = false, features = ["dialect-v1"]`): there is no
+//!   `Dialect::Legacy` and no `Paths::legacy` (code naming them does not compile), the
+//!   `/vehicle/v1` base is not in the binary, and no legacy-only behaviour (the legacy
+//!   `ecu_reset` body) is left. [`Dialect::default`] and [`Paths::default`] are `/v1` flat, with no
+//!   node resolved.
+//! - `dialect-legacy` only: there is no `Dialect::V1`, no `Paths::v1`, no node form and no
+//!   discovery: such a client cannot send a `/v1` request.
+//! - Neither: the crate does not compile.
+//!
+//! Construction never sends a request. Every constructor (`SovdClient::new*`,
+//! `SovdClient::with_bearer_token*`, `FlashConfig::builder`, the `FlashClient::for_sovd*`
+//! shortcuts) starts from [`Paths::default`]: legacy when the build has it, else `/v1` flat. On a
+//! node server a `/v1` client must resolve the node with `with_dialect(Dialect::V1)` (or be
+//! handed resolved `Paths`), in a `dialect-v1`-only build exactly as in the default one.
+//!
+//! Cargo unifies features across a build: one dependent that keeps `sovd-client`'s default
+//! features turns both dialects back on for the whole binary.
+//!
 //! [`SovdClient::with_dialect`]: crate::SovdClient::with_dialect
 //! [`SovdClient::with_paths`]: crate::SovdClient::with_paths
-//! [`SovdClient::discover_node`]: crate::SovdClient::discover_node
 //! [`FlashClient::with_dialect`]: crate::FlashClient::with_dialect
 //! [`FlashConfigBuilder::paths`]: crate::flash::FlashConfigBuilder::paths
+
+#[cfg(not(any(feature = "dialect-legacy", feature = "dialect-v1")))]
+compile_error!(
+    "sovd-client needs at least one dialect: enable `dialect-legacy` and/or `dialect-v1`"
+);
 
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "dialect-v1")]
 use url::Url;
 
+#[cfg(feature = "dialect-v1")]
 use crate::types::ComponentList;
 
 /// Base of the legacy tree.
+#[cfg(feature = "dialect-legacy")]
 const LEGACY_BASE: &str = "/vehicle/v1";
 /// Base of the ISO 17978-3 tree.
+#[cfg(feature = "dialect-v1")]
 const V1_BASE: &str = "/v1";
+
+/// The dialect names this build accepts, for parse errors.
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
+const EXPECTED: &str = "'legacy' or 'v1'";
+#[cfg(all(feature = "dialect-legacy", not(feature = "dialect-v1")))]
+const EXPECTED: &str = "'legacy'";
+#[cfg(all(not(feature = "dialect-legacy"), feature = "dialect-v1"))]
+const EXPECTED: &str = "'v1'";
 
 /// The SOVD tree a client speaks (see the [module docs](self)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
-    /// `/vehicle/v1`, flat — the default.
+    /// `/vehicle/v1`, flat — the default. Only with the `dialect-legacy` feature.
+    #[cfg(feature = "dialect-legacy")]
     #[default]
     Legacy,
-    /// `/v1`, in the node form on a node server, flat otherwise.
+    /// `/v1`, in the node form on a node server, flat otherwise. Only with the `dialect-v1`
+    /// feature; the default in a build without `dialect-legacy`.
+    #[cfg(feature = "dialect-v1")]
+    #[cfg_attr(not(feature = "dialect-legacy"), default)]
     V1,
 }
 
 impl fmt::Display for Dialect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            #[cfg(feature = "dialect-legacy")]
             Dialect::Legacy => "legacy",
+            #[cfg(feature = "dialect-v1")]
             Dialect::V1 => "v1",
         })
     }
@@ -62,10 +107,20 @@ impl FromStr for Dialect {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
+            #[cfg(feature = "dialect-legacy")]
             "legacy" => Ok(Dialect::Legacy),
+            #[cfg(feature = "dialect-v1")]
             "v1" => Ok(Dialect::V1),
+            #[cfg(not(feature = "dialect-legacy"))]
+            "legacy" => Err(format!(
+                "this client is built without the 'legacy' dialect (expected {EXPECTED})"
+            )),
+            #[cfg(not(feature = "dialect-v1"))]
+            "v1" => Err(format!(
+                "this client is built without the 'v1' dialect (expected {EXPECTED})"
+            )),
             other => Err(format!(
-                "unknown SOVD dialect '{other}' (expected 'legacy' or 'v1')"
+                "unknown SOVD dialect '{other}' (expected {EXPECTED})"
             )),
         }
     }
@@ -76,22 +131,29 @@ impl FromStr for Dialect {
 ///
 /// `rest` arguments are paths relative to the entity, starting with `/` (`"/status/restart"`,
 /// `"/data/x-update-state"`, `"/operations/x-update-commit/executions"`), or empty.
+///
+/// [`Paths::default`] is the [`Dialect::default`] map: legacy, or `/v1` flat (no node) in a build
+/// without `dialect-legacy`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paths {
     #[serde(default)]
     dialect: Dialect,
+    #[cfg(feature = "dialect-v1")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     node: Option<String>,
 }
 
 impl Paths {
-    /// The legacy map (`/vehicle/v1`, flat) — the default.
+    /// The legacy map (`/vehicle/v1`, flat) — the default. Only with `dialect-legacy`.
+    #[cfg(feature = "dialect-legacy")]
     pub fn legacy() -> Self {
         Self::default()
     }
 
     /// The `/v1` map: `node` is the node the server presents (node form), `None` for a server
-    /// without one (flat). Normally obtained by discovery (see the [module docs](self)).
+    /// without one (flat). Normally obtained by discovery (see the [module docs](self)). Only
+    /// with `dialect-v1`.
+    #[cfg(feature = "dialect-v1")]
     pub fn v1(node: Option<String>) -> Self {
         Self {
             dialect: Dialect::V1,
@@ -104,20 +166,29 @@ impl Paths {
         self.dialect
     }
 
-    /// The node on `/v1`, if the server presents one.
+    /// The node on `/v1`, if the server presents one. Only with `dialect-v1`.
+    #[cfg(feature = "dialect-v1")]
     pub fn node(&self) -> Option<&str> {
         self.node.as_deref()
     }
 
     /// Whether this map speaks `/v1`. The behaviour differences of the `/v1` tree are keyed on it.
+    /// In a single-dialect build it is constant.
     pub fn is_v1(&self) -> bool {
-        self.dialect == Dialect::V1
+        match self.dialect {
+            #[cfg(feature = "dialect-legacy")]
+            Dialect::Legacy => false,
+            #[cfg(feature = "dialect-v1")]
+            Dialect::V1 => true,
+        }
     }
 
     /// The tree's base: `/vehicle/v1` or `/v1`.
     pub fn base(&self) -> &'static str {
         match self.dialect {
+            #[cfg(feature = "dialect-legacy")]
             Dialect::Legacy => LEGACY_BASE,
+            #[cfg(feature = "dialect-v1")]
             Dialect::V1 => V1_BASE,
         }
     }
@@ -125,10 +196,11 @@ impl Paths {
     /// The listing of the server's components: `{base}/components`; on a node server the
     /// node's members, `/v1/components/{node}/subcomponents`.
     pub fn components(&self) -> String {
-        match &self.node {
-            Some(node) => format!("{V1_BASE}/components/{node}/subcomponents"),
-            None => format!("{}/components", self.base()),
+        #[cfg(feature = "dialect-v1")]
+        if let Some(node) = &self.node {
+            return format!("{V1_BASE}/components/{node}/subcomponents");
         }
+        format!("{}/components", self.base())
     }
 
     /// Component `id`: `{base}/components/{id}`; on a node server
@@ -146,10 +218,11 @@ impl Paths {
     /// The node form serves `/status...` (e.g. `/status/restart`, `/status/x-boot-id`),
     /// `/updates...`, `/operations...` and `/data...` only.
     pub fn node_level(&self, rest: &str) -> String {
-        match &self.node {
-            Some(node) => format!("{V1_BASE}/components/{node}{rest}"),
-            None => format!("{}{rest}", self.base()),
+        #[cfg(feature = "dialect-v1")]
+        if let Some(node) = &self.node {
+            return format!("{V1_BASE}/components/{node}{rest}");
         }
+        format!("{}{rest}", self.base())
     }
 
     /// Sub-entity `app` behind gateway `component`: `{member(component)}/apps/{app}`.
@@ -158,12 +231,21 @@ impl Paths {
     }
 
     /// Whether this is the default (legacy) map, for `skip_serializing_if`.
+    #[cfg(feature = "dialect-legacy")]
     pub(crate) fn is_legacy(&self) -> bool {
         *self == Self::legacy()
+    }
+
+    /// Whether this is the legacy map: never, in a build without `dialect-legacy` (so a
+    /// serialized `/v1` map always names its dialect).
+    #[cfg(not(feature = "dialect-legacy"))]
+    pub(crate) fn is_legacy(&self) -> bool {
+        false
     }
 }
 
 /// Why node discovery failed, before each client maps it into its own error type.
+#[cfg(feature = "dialect-v1")]
 #[derive(Debug)]
 pub(crate) enum DiscoveryError {
     Http(reqwest::Error),
@@ -183,6 +265,7 @@ pub(crate) enum DiscoveryError {
 ///   failing listing: an undecided server is never taken for a flat one.
 ///
 /// Independent of the item's `type`. `get` builds an authenticated GET for a URL.
+#[cfg(feature = "dialect-v1")]
 pub(crate) async fn discover_node(
     base_url: &Url,
     get: impl Fn(Url) -> reqwest::RequestBuilder,
@@ -229,6 +312,7 @@ pub(crate) async fn discover_node(
     })
 }
 
+#[cfg(feature = "dialect-v1")]
 impl From<DiscoveryError> for crate::SovdClientError {
     fn from(e: DiscoveryError) -> Self {
         match e {
@@ -240,6 +324,7 @@ impl From<DiscoveryError> for crate::SovdClientError {
     }
 }
 
+#[cfg(feature = "dialect-v1")]
 impl From<DiscoveryError> for crate::FlashError {
     fn from(e: DiscoveryError) -> Self {
         match e {
@@ -251,7 +336,7 @@ impl From<DiscoveryError> for crate::FlashError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dialect-legacy", feature = "dialect-v1"))]
 mod tests {
     use super::*;
 

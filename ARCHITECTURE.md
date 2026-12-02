@@ -722,6 +722,21 @@ SOVDd does **not** hold UDS security secrets:
   optional bearer auth), `FlashClient` (routes through `/updates` internally; streaming `upload_part`),
   SSE `Subscription`, and `testing::TestServer` for in-process tests (feature `test-util`, which is
   what pulls in axum). An optional `conversion` feature pulls in `sovd-conv`.
+
+**The client's dialects are build features.** A client speaks the legacy tree `/vehicle/v1` or the
+ISO tree `/v1` (`sovd_client::Dialect`, module `paths`); each is a `sovd-client` Cargo feature,
+`dialect-legacy` and `dialect-v1`, both in `default`. With both (the default) every constructor
+builds a legacy client and `with_dialect(Dialect::V1)` switches it to `/v1`, discovering the node
+once (§7.1). A dependent that wants one tree only uses `default-features = false` with one of the
+two: without `dialect-legacy` there is no `Dialect::Legacy`/`Paths::legacy` (code naming them does
+not compile), the `/vehicle/v1` base is not in the binary, no legacy-only behaviour (the legacy
+`ecu_reset` body) remains, and the constructors build a `/v1` client in the flat form; without
+`dialect-v1` there is no `Dialect::V1`, no `Paths::v1`, no node form and no discovery request. A build
+with neither does not compile. Construction never sends a request in any build: on a node server a
+`/v1` client resolves the node with `with_dialect(Dialect::V1)` (or is handed resolved `Paths`),
+exactly as in the default build. Cargo unifies features across a build: one dependent that keeps
+`sovd-client`'s default features turns both dialects back on for the whole binary
+(`crates/sovd-client/tests/v1_only.rs` and `legacy_only.rs` cover the single-dialect builds).
 - **`sovd-cli`** — clap CLI over `sovd-client` for manual diagnostics.
 
 ---

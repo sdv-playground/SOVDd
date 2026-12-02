@@ -7,7 +7,7 @@ use tracing::{debug, instrument};
 use url::Url;
 
 use crate::error::{Result, SovdClientError};
-use crate::paths::{self, Dialect, Paths};
+use crate::paths::{Dialect, Paths};
 use crate::types::*;
 
 /// URL-encode a resource ID for use in path segments.
@@ -20,6 +20,7 @@ fn encode_path_segment(id: &str) -> String {
 }
 
 /// The `Location` header of `response`, empty when absent.
+#[cfg(feature = "dialect-v1")]
 pub(crate) fn location(response: &reqwest::Response) -> String {
     response
         .headers()
@@ -89,12 +90,17 @@ pub(crate) fn apply_tls(
 pub struct SovdClient {
     client: Client,
     base_url: Url,
-    /// The tree this client speaks (see [`crate::paths`]); legacy unless set.
+    /// The tree this client speaks (see [`crate::paths`]); [`Paths::default`] unless set.
     paths: Paths,
 }
 
 impl SovdClient {
     /// Create a new SOVD client
+    ///
+    /// Sends no request. Like every constructor, the client speaks [`Paths::default`]
+    /// (legacy, or `/v1` flat in a build without `dialect-legacy`);
+    /// [`with_dialect`](Self::with_dialect) switches it and resolves the node of a
+    /// `/v1` node server.
     ///
     /// # Arguments
     /// * `base_url` - Base URL of the SOVD server (e.g., "http://localhost:9080")
@@ -168,13 +174,14 @@ impl SovdClient {
         Ok(Self {
             client,
             base_url,
-            paths: Paths::legacy(),
+            paths: Paths::default(),
         })
     }
 
     /// Create a new SOVD client that sends a bearer token with every request.
     ///
-    /// The token is set as a default `Authorization: Bearer <token>` header.
+    /// The token is set as a default `Authorization: Bearer <token>` header. Sends no
+    /// request; paths as for [`new`](Self::new).
     pub fn with_bearer_token(base_url: &str, token: &str) -> Result<Self> {
         Self::with_bearer_token_insecure(base_url, token, false)
     }
@@ -214,7 +221,7 @@ impl SovdClient {
         Ok(Self {
             client,
             base_url,
-            paths: Paths::legacy(),
+            paths: Paths::default(),
         })
     }
 
@@ -235,13 +242,17 @@ impl SovdClient {
     // Path dialect
     // =========================================================================
 
-    /// Speak `dialect` (see [`crate::paths`]). [`Dialect::Legacy`] sends nothing;
-    /// [`Dialect::V1`] discovers the node once ([`discover_node`](Self::discover_node))
-    /// and uses the node form on a node server, the flat form otherwise. Every
-    /// constructor builds a legacy client; this switches it.
+    /// Speak `dialect` (see [`crate::paths`]). `Dialect::Legacy` sends nothing;
+    /// `Dialect::V1` discovers the node once (`discover_node`) and uses the node
+    /// form on a node server, the flat form otherwise. Every constructor builds a
+    /// client on [`Paths::default`] without any request — legacy, or `/v1` flat in
+    /// a build without `dialect-legacy` — and this switches it: on a node server a
+    /// `/v1` client must come through here (or [`with_paths`](Self::with_paths)).
     pub async fn with_dialect(self, dialect: Dialect) -> Result<Self> {
         let paths = match dialect {
+            #[cfg(feature = "dialect-legacy")]
             Dialect::Legacy => Paths::legacy(),
+            #[cfg(feature = "dialect-v1")]
             Dialect::V1 => Paths::v1(self.discover_node().await?),
         };
         Ok(self.with_paths(paths))
@@ -264,10 +275,12 @@ impl SovdClient {
     /// looked at). `None` for a server without a node: zero or several items, or
     /// a single item whose `{href}/subcomponents` answers 404 or 405. Errors when
     /// the listing fails (e.g. a server without `/v1`) and when the subcomponents
-    /// request answers anything else or fails: that decides neither.
+    /// request answers anything else or fails: that decides neither. Only with
+    /// `dialect-v1`.
+    #[cfg(feature = "dialect-v1")]
     #[instrument(skip(self))]
     pub async fn discover_node(&self) -> Result<Option<String>> {
-        Ok(paths::discover_node(&self.base_url, |url| self.client.get(url)).await?)
+        Ok(crate::paths::discover_node(&self.base_url, |url| self.client.get(url)).await?)
     }
 
     // =========================================================================
@@ -1824,22 +1837,26 @@ impl SovdClient {
         });
 
         let response = self.client.put(url).json(&body).send().await?;
-        if !self.paths.is_v1() {
-            return self.handle_response(response).await;
+        match self.paths.dialect() {
+            #[cfg(feature = "dialect-legacy")]
+            Dialect::Legacy => self.handle_response(response).await,
+            // `/v1` answers 202 with no body and `Location: {entity}/status`, where
+            // the reset's effect is read: report it as triggered, `href` = Location.
+            #[cfg(feature = "dialect-v1")]
+            Dialect::V1 => {
+                if !response.status().is_success() {
+                    return Err(self.extract_error(response).await);
+                }
+                Ok(EcuResetResponse {
+                    status: "running".to_string(),
+                    exec_id: String::new(),
+                    reset_type: reset_type.to_string(),
+                    message: String::new(),
+                    power_down_time: None,
+                    href: location(&response),
+                })
+            }
         }
-        // `/v1` answers 202 with no body and `Location: {entity}/status`, where
-        // the reset's effect is read: report it as triggered, `href` = Location.
-        if !response.status().is_success() {
-            return Err(self.extract_error(response).await);
-        }
-        Ok(EcuResetResponse {
-            status: "running".to_string(),
-            exec_id: String::new(),
-            reset_type: reset_type.to_string(),
-            message: String::new(),
-            power_down_time: None,
-            href: location(&response),
-        })
     }
 
     // =========================================================================

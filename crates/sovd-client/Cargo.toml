@@ -40,7 +40,11 @@ futures = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [features]
-default = []
+default = ["dialect-legacy", "dialect-v1"]
+# The SOVD trees the client can speak (see the `paths` module docs). At least one is required;
+# a build with one leaves the other out entirely.
+dialect-legacy = []
+dialect-v1 = []
 # Enable client-side DID conversion (re-exports sovd-conv)
 conversion = ["sovd-conv"]
 # Test utilities (`testing::TestServer`) — pulls in axum to host the router
@@ -55,4 +59,6 @@ async-trait = { workspace = true }
 chrono = { workspace = true }
 # Self dev-dependency: turns on `test-util` for this crate's own tests
 # (tests/integration_tests.rs) without leaking it to downstream builds.
-sovd-client = { path = ".", features = ["test-util"] }
+# `default-features = false`, so it does not turn the dialects of a
+# single-dialect test build back on.
+sovd-client = { path = ".", default-features = false, features = ["test-util"] }

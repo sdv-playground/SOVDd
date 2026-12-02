@@ -29,7 +29,8 @@
 //! A client speaks one of two SOVD trees ([`Dialect`], module [`paths`]):
 //!
 //! - **`legacy`** (default): `/vehicle/v1`, flat. Every constructor builds a legacy
-//!   client, and its requests are exactly those of the client before dialects existed.
+//!   client (in a build that has it, see below), and its requests are exactly those of the
+//!   client before dialects existed.
 //! - **`v1`**: the ISO 17978-3 tree. [`SovdClient::with_dialect`] /
 //!   [`FlashClient::with_dialect`] discover once whether the server presents a node
 //!   (`GET /v1/components` lists one item whose `subcomponents` answer). On a node
@@ -45,7 +46,14 @@
 //! `Location`; [`FlashClient::execute`] is always orchestrated (the server requires
 //! it), so it returns at `awaiting-verdict` for a banked update whatever its argument.
 //!
+//! Each dialect is a Cargo feature, `dialect-legacy` and `dialect-v1`, both on by default; a
+//! build with only one leaves the other out entirely, and one with neither does not compile.
+//! Without `dialect-legacy` the constructors build a `/v1` client in the flat form, still without
+//! sending a request: on a node server the node is resolved with `with_dialect(Dialect::V1)` as
+//! in the default build. See the [`paths`] module docs.
+//!
 //! ```rust,no_run
+//! # #[cfg(feature = "dialect-v1")]
 //! # async fn f() -> anyhow::Result<()> {
 //! use sovd_client::{Dialect, SovdClient};
 //! let client = SovdClient::new("https://device:8443")?

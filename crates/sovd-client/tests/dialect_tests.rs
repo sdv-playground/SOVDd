@@ -14,9 +14,9 @@ use axum::routing::put;
 use axum::{Json, Router};
 use sovd_api::{create_router, with_node_topology, AppState, NodeTopology};
 use sovd_client::testing::TestServer;
-use sovd_client::{
-    Dialect, FlashClient, FlashConfig, FlashError, Paths, SovdClient, SovdClientError,
-};
+use sovd_client::{Dialect, FlashClient, Paths, SovdClient};
+#[cfg(feature = "dialect-v1")]
+use sovd_client::{FlashConfig, FlashError, SovdClientError};
 use sovd_core::{
     ActivationState, BackendError, BackendResult, Capabilities, DataValue, DiagnosticBackend,
     EntityInfo, FaultFilter, FaultsResult, FlashProgress, FlashState, FlashStatus,
@@ -161,6 +161,7 @@ impl DiagnosticBackend for Mock {
 // =============================================================================
 
 /// The three shapes a client meets.
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shape {
     /// Legacy client (on a node server: `/vehicle/v1` stays flat there).
@@ -171,6 +172,7 @@ enum Shape {
     V1Node,
 }
 
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 const SHAPES: [Shape; 3] = [Shape::Legacy, Shape::V1Flat, Shape::V1Node];
 
 struct Server {
@@ -246,6 +248,7 @@ impl Server {
     }
 
     /// The server a shape is met on.
+    #[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
     async fn for_shape(shape: Shape) -> Self {
         Self::start(&["vm1", "vm2"], shape == Shape::V1Node).await
     }
@@ -259,6 +262,7 @@ impl Server {
         std::mem::take(&mut *self.log.lock().unwrap())
     }
 
+    #[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
     async fn client(&self, shape: Shape) -> SovdClient {
         let client = SovdClient::new(&self.base()).unwrap();
         let client = match shape {
@@ -269,6 +273,7 @@ impl Server {
         client
     }
 
+    #[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
     async fn flash_client(&self, shape: Shape, component: &str) -> FlashClient {
         let client = FlashClient::for_sovd(&self.base(), component).unwrap();
         let client = match shape {
@@ -281,6 +286,7 @@ impl Server {
 }
 
 /// `legacy`, `v1 flat` or `v1 node` per shape.
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 fn pick(shape: Shape, [legacy, flat, node]: [&str; 3]) -> &str {
     match shape {
         Shape::Legacy => legacy,
@@ -293,6 +299,7 @@ fn pick(shape: Shape, [legacy, flat, node]: [&str; 3]) -> &str {
 // Discovery
 // =============================================================================
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_finds_the_node() {
     let s = Server::start(&["vm1", "vm2"], true).await;
@@ -316,6 +323,7 @@ async fn discovery_finds_the_node() {
     assert_eq!(flash.config().paths, Paths::v1(Some("hpc".into())));
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_without_node_lists_several_components() {
     let s = Server::start(&["vm1", "vm2"], false).await;
@@ -324,6 +332,7 @@ async fn discovery_without_node_lists_several_components() {
     assert_eq!(s.take(), ["GET /v1/components"]);
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_single_component_is_not_mistaken_for_a_node() {
     let s = Server::start(&["vm1"], false).await;
@@ -339,6 +348,7 @@ async fn discovery_single_component_is_not_mistaken_for_a_node() {
 
 /// A node server whose subcomponents request answers `status`: what discovery and both
 /// clients built by it make of it, and the requests sent.
+#[cfg(feature = "dialect-v1")]
 async fn discover_answering(
     status: StatusCode,
 ) -> (Result<Option<String>, SovdClientError>, bool, bool) {
@@ -369,6 +379,7 @@ async fn discover_answering(
     (found, client.is_ok(), flash.is_ok())
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_is_undecided_when_subcomponents_answer_an_error() {
     for status in [
@@ -394,6 +405,7 @@ async fn discovery_is_undecided_when_subcomponents_answer_an_error() {
     }
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_is_flat_when_subcomponents_do_not_exist() {
     for status in [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED] {
@@ -403,6 +415,7 @@ async fn discovery_is_flat_when_subcomponents_do_not_exist() {
     }
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_is_the_node_when_subcomponents_answer_2xx() {
     for status in [StatusCode::OK, StatusCode::NO_CONTENT] {
@@ -413,6 +426,7 @@ async fn discovery_is_the_node_when_subcomponents_answer_2xx() {
     }
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_without_components_is_flat() {
     let s = Server::start(&[], false).await;
@@ -421,6 +435,7 @@ async fn discovery_without_components_is_flat() {
     assert_eq!(s.take(), ["GET /v1/components"]);
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn discovery_is_undecided_on_a_transport_error() {
     // The single component's href points at a port nobody listens on.
@@ -455,6 +470,7 @@ async fn discovery_is_undecided_on_a_transport_error() {
     assert!(matches!(flash, Err(FlashError::Http(_))), "{flash:?}");
 }
 
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn legacy_dialect_requests_nothing() {
     let s = Server::start(&["vm1"], true).await;
@@ -476,6 +492,7 @@ async fn legacy_dialect_requests_nothing() {
 // The client's requests on each shape
 // =============================================================================
 
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 #[tokio::test]
 async fn component_listing_on_every_shape() {
     for shape in SHAPES {
@@ -502,6 +519,7 @@ async fn component_listing_on_every_shape() {
     }
 }
 
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 #[tokio::test]
 async fn data_read_on_every_shape() {
     for shape in SHAPES {
@@ -533,6 +551,7 @@ async fn data_read_on_every_shape() {
     }
 }
 
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 #[tokio::test]
 async fn update_flow_on_every_shape() {
     for shape in SHAPES {
@@ -582,6 +601,7 @@ async fn update_flow_on_every_shape() {
     }
 }
 
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
 #[tokio::test]
 async fn restart_on_every_shape() {
     for shape in SHAPES {
@@ -637,6 +657,7 @@ async fn restart_on_every_shape() {
     }
 }
 
+#[cfg(feature = "dialect-v1")]
 #[tokio::test]
 async fn resolved_paths_are_reused_without_discovery() {
     let s = Server::start(&["vm1", "vm2"], true).await;
@@ -674,6 +695,7 @@ async fn resolved_paths_are_reused_without_discovery() {
 // dialects existed (results ignored: only the requests matter).
 // =============================================================================
 
+#[cfg(feature = "dialect-legacy")]
 #[tokio::test]
 async fn legacy_requests_match_the_pre_dialect_paths() {
     let s = Server::start(&["vm1"], true).await;

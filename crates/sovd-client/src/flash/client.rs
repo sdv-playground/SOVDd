@@ -2,7 +2,8 @@
 //!
 //! Thin wrapper over the spec-compliant
 //! `{component}/updates` wire, on the tree [`FlashConfig::paths`] names
-//! (the legacy tree by default, see [`crate::paths`]).  Lifecycle:
+//! ([`Paths::default`](crate::Paths::default) by default: the legacy tree, or
+//! `/v1` flat in a build without `dialect-legacy`, see [`crate::paths`]).  Lifecycle:
 //!
 //! ```text
 //! open_update                                 (POST /updates)
@@ -302,24 +303,28 @@ impl FlashClient {
         &self.config
     }
 
-    /// Speak `dialect` (see [`crate::paths`]). [`Dialect::Legacy`] sends nothing;
-    /// [`Dialect::V1`] discovers the node once
-    /// ([`discover_node`](Self::discover_node)) and stores the resolved map in
-    /// the config. Every constructor builds a client on the config's paths
-    /// (legacy unless [`FlashConfigBuilder::paths`] set them); this switches it.
+    /// Speak `dialect` (see [`crate::paths`]). `Dialect::Legacy` sends nothing;
+    /// `Dialect::V1` discovers the node once (`discover_node`) and stores the
+    /// resolved map in the config. Every constructor builds a client on the
+    /// config's paths without any request ([`Paths::default`] — legacy, or `/v1`
+    /// flat in a build without `dialect-legacy` — unless
+    /// [`FlashConfigBuilder::paths`] set them); this switches it: on a node server
+    /// a `/v1` client must come through here (or be handed resolved paths).
     ///
     /// [`FlashConfigBuilder::paths`]: super::FlashConfigBuilder::paths
     pub async fn with_dialect(mut self, dialect: Dialect) -> Result<Self> {
         self.config.paths = match dialect {
+            #[cfg(feature = "dialect-legacy")]
             Dialect::Legacy => Paths::legacy(),
+            #[cfg(feature = "dialect-v1")]
             Dialect::V1 => Paths::v1(self.discover_node().await?),
         };
         Ok(self)
     }
 
-    /// The node a `/v1` server presents, as
-    /// [`SovdClient::discover_node`](crate::SovdClient::discover_node) finds it,
-    /// with this client's auth.
+    /// The node a `/v1` server presents, as `SovdClient::discover_node` finds
+    /// it, with this client's auth. Only with `dialect-v1`.
+    #[cfg(feature = "dialect-v1")]
     pub async fn discover_node(&self) -> Result<Option<String>> {
         Ok(
             crate::paths::discover_node(&self.base_url, |url| self.add_auth(self.client.get(url)))
@@ -559,19 +564,23 @@ impl FlashClient {
         });
         req = self.add_auth(req);
         let resp = req.send().await?;
-        if !self.config.paths.is_v1() {
-            return self.handle_response(resp).await;
+        match self.config.paths.dialect() {
+            #[cfg(feature = "dialect-legacy")]
+            Dialect::Legacy => self.handle_response(resp).await,
+            #[cfg(feature = "dialect-v1")]
+            Dialect::V1 => {
+                if !resp.status().is_success() {
+                    return Err(self.error_from(resp).await);
+                }
+                Ok(ResetResponse {
+                    status: "running".to_string(),
+                    exec_id: String::new(),
+                    reset_type: reset_type.to_string(),
+                    message: None,
+                    href: crate::client::location(&resp),
+                })
+            }
         }
-        if !resp.status().is_success() {
-            return Err(self.error_from(resp).await);
-        }
-        Ok(ResetResponse {
-            status: "running".to_string(),
-            exec_id: String::new(),
-            reset_type: reset_type.to_string(),
-            message: None,
-            href: crate::client::location(&resp),
-        })
     }
 }
 
