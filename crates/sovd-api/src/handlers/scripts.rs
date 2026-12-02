@@ -246,7 +246,6 @@ pub async fn terminate_execution(
 }
 
 #[cfg(test)]
-#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{
@@ -289,7 +288,7 @@ mod tests {
                     name: "vm1".into(),
                     entity_type: "component".into(),
                     description: None,
-                    href: Tree::Legacy.component("vm1"),
+                    href: "/vehicle/v1/components/vm1".into(),
                     status: Some("online".into()),
                 },
                 caps: Capabilities::default(),
@@ -363,128 +362,151 @@ mod tests {
 
     #[tokio::test]
     async fn lists_scripts_with_href() {
-        let r = list_scripts(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path("vm1".into()),
-            Query(ScriptsQuery::default()),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(r.items.len(), 2);
-        assert!(r
-            .items
-            .iter()
-            .any(|s| s.id == "guest-hal.smoke" && s.href.ends_with("/scripts/guest-hal.smoke")));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = list_scripts(
+                State(state()),
+                Extension(tree),
+                Path("vm1".into()),
+                Query(ScriptsQuery::default()),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(r.items.len(), 2);
+            assert!(
+                r.items
+                    .iter()
+                    .any(|s| s.id == "guest-hal.smoke"
+                        && s.href.ends_with("/scripts/guest-hal.smoke"))
+            );
+        }
     }
 
     #[tokio::test]
     async fn tags_filter_selects() {
-        let r = list_scripts(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path("vm1".into()),
-            Query(ScriptsQuery {
-                tags: Some("smoke".into()),
-            }),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(r.items.len(), 1);
-        assert_eq!(r.items[0].id, "guest-hal.smoke");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = list_scripts(
+                State(state()),
+                Extension(tree),
+                Path("vm1".into()),
+                Query(ScriptsQuery {
+                    tags: Some("smoke".into()),
+                }),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(r.items.len(), 1);
+            assert_eq!(r.items[0].id, "guest-hal.smoke");
+        }
     }
 
     #[tokio::test]
     async fn read_one_and_404() {
-        let ok = read_script(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "guest-hal.slow".into())),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(ok.id, "guest-hal.slow");
-        let err = read_script(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "nope".into())),
-        )
-        .await
-        .expect_err("unknown script");
-        assert!(matches!(err, ApiError::NotFound(_)));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let ok = read_script(
+                State(state()),
+                Extension(tree),
+                Path(("vm1".into(), "guest-hal.slow".into())),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(ok.id, "guest-hal.slow");
+            let err = read_script(
+                State(state()),
+                Extension(tree),
+                Path(("vm1".into(), "nope".into())),
+            )
+            .await
+            .expect_err("unknown script");
+            assert!(matches!(err, ApiError::NotFound(_)));
+        }
     }
 
     #[tokio::test]
     async fn execute_returns_202_with_location() {
-        use axum::http::{header, StatusCode};
-        let resp = execute_script(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "guest-hal.smoke".into())),
-        )
-        .await
-        .unwrap()
-        .into_response();
-        assert_eq!(resp.status(), StatusCode::ACCEPTED);
-        let loc = resp
-            .headers()
-            .get(header::LOCATION)
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            use axum::http::{header, StatusCode};
+            let resp = execute_script(
+                State(state()),
+                Extension(tree),
+                Path(("vm1".into(), "guest-hal.smoke".into())),
+            )
+            .await
             .unwrap()
-            .to_str()
-            .unwrap();
-        // The guest run is synchronous → Location points at an already-Done exec.
-        assert_eq!(
-            loc,
-            "/vehicle/v1/components/vm1/scripts/guest-hal.smoke/executions/guest-hal.smoke-1"
-        );
+            .into_response();
+            assert_eq!(resp.status(), StatusCode::ACCEPTED);
+            let loc = resp
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            // The guest run is synchronous → Location points at an already-Done exec.
+            assert_eq!(
+                loc,
+                format!(
+                    "{}/components/vm1/scripts/guest-hal.smoke/executions/guest-hal.smoke-1",
+                    tree.base()
+                )
+            );
+        }
     }
 
     #[tokio::test]
     async fn get_execution_carries_verdict_and_bracket() {
-        let r = get_execution(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path((
-                "vm1".into(),
-                "guest-hal.smoke".into(),
-                "guest-hal.smoke-1".into(),
-            )),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(r.status, ScriptStatus::Done);
-        assert_eq!(r.verdict, Some(ScriptVerdict::Pass));
-        assert_eq!(r.exit_code, Some(0));
-        assert_eq!(r.log_from.as_deref(), Some("cursor-before"));
-        assert_eq!(r.log_to.as_deref(), Some("cursor-after"));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = get_execution(
+                State(state()),
+                Extension(tree),
+                Path((
+                    "vm1".into(),
+                    "guest-hal.smoke".into(),
+                    "guest-hal.smoke-1".into(),
+                )),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(r.status, ScriptStatus::Done);
+            assert_eq!(r.verdict, Some(ScriptVerdict::Pass));
+            assert_eq!(r.exit_code, Some(0));
+            assert_eq!(r.log_from.as_deref(), Some("cursor-before"));
+            assert_eq!(r.log_to.as_deref(), Some("cursor-after"));
 
-        // Unknown exec id → 404.
-        let err = get_execution(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "guest-hal.smoke".into(), "nope".into())),
-        )
-        .await
-        .expect_err("unknown exec");
-        assert!(matches!(err, ApiError::NotFound(_)));
+            // Unknown exec id → 404.
+            let err = get_execution(
+                State(state()),
+                Extension(tree),
+                Path(("vm1".into(), "guest-hal.smoke".into(), "nope".into())),
+            )
+            .await
+            .expect_err("unknown exec");
+            assert!(matches!(err, ApiError::NotFound(_)));
+        }
     }
 
     #[tokio::test]
     async fn list_executions_returns_ids() {
-        let r = list_executions(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path(("vm1".into(), "guest-hal.smoke".into())),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(r.items.len(), 1);
-        assert_eq!(r.items[0].exec_id, "guest-hal.smoke-1");
-        assert!(r.items[0].href.ends_with("/executions/guest-hal.smoke-1"));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = list_executions(
+                State(state()),
+                Extension(tree),
+                Path(("vm1".into(), "guest-hal.smoke".into())),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(r.items.len(), 1);
+            assert_eq!(r.items[0].exec_id, "guest-hal.smoke-1");
+            assert!(r.items[0].href.ends_with("/executions/guest-hal.smoke-1"));
+        }
     }
 }

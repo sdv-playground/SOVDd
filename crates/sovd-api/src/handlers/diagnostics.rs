@@ -83,7 +83,6 @@ pub async fn read_diagnostic(
 }
 
 #[cfg(test)]
-#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{
@@ -107,7 +106,7 @@ mod tests {
                     name: "vm1".into(),
                     entity_type: "component".into(),
                     description: None,
-                    href: Tree::Legacy.component("vm1"),
+                    href: "/vehicle/v1/components/vm1".into(),
                     status: Some("online".into()),
                 },
                 caps: Capabilities {
@@ -178,52 +177,66 @@ mod tests {
 
     #[tokio::test]
     async fn lists_probes_with_href() {
-        let r = list_diagnostics(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path("vm1".into()),
-            Query(DiagnosticsQuery::default()),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(r.items.len(), 2);
-        assert!(r
-            .items
-            .iter()
-            .any(|d| d.id == "guest-hal.mem" && d.href.ends_with("/diagnostics/guest-hal.mem")));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = list_diagnostics(
+                State(state()),
+                Extension(tree),
+                Path("vm1".into()),
+                Query(DiagnosticsQuery::default()),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(r.items.len(), 2);
+            assert!(
+                r.items
+                    .iter()
+                    .any(|d| d.id == "guest-hal.mem"
+                        && d.href.ends_with("/diagnostics/guest-hal.mem"))
+            );
+        }
     }
 
     #[tokio::test]
     async fn tags_filter_selects() {
-        let r = list_diagnostics(
-            State(state()),
-            Extension(Tree::Legacy),
-            Path("vm1".into()),
-            Query(DiagnosticsQuery {
-                tags: Some("storage".into()),
-            }),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert_eq!(r.items.len(), 1);
-        assert_eq!(r.items[0].id, "guest-hal.disk");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = list_diagnostics(
+                State(state()),
+                Extension(tree),
+                Path("vm1".into()),
+                Query(DiagnosticsQuery {
+                    tags: Some("storage".into()),
+                }),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(r.items.len(), 1);
+            assert_eq!(r.items[0].id, "guest-hal.disk");
+        }
     }
 
     #[tokio::test]
     async fn reads_a_probe_result() {
-        let r = read_diagnostic(State(state()), Path(("vm1".into(), "guest-hal.mem".into())))
-            .await
-            .unwrap()
-            .0;
-        assert!(r.ok);
-        assert!(r.output.contains("MemTotal"));
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = read_diagnostic(State(state()), Path(("vm1".into(), "guest-hal.mem".into())))
+                .await
+                .unwrap()
+                .0;
+            assert!(r.ok);
+            assert!(r.output.contains("MemTotal"));
+        }
     }
 
     #[tokio::test]
     async fn unknown_probe_is_error() {
-        let r = read_diagnostic(State(state()), Path(("vm1".into(), "nope".into()))).await;
-        assert!(r.is_err());
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            let r = read_diagnostic(State(state()), Path(("vm1".into(), "nope".into()))).await;
+            assert!(r.is_err());
+        }
     }
 }

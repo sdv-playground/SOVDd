@@ -202,7 +202,6 @@ pub async fn reset_log_config(
 }
 
 #[cfg(test)]
-#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{
@@ -228,7 +227,7 @@ mod tests {
                     name: id.to_string(),
                     entity_type: "ecu".to_string(),
                     description: None,
-                    href: Tree::Legacy.component(id),
+                    href: format!("/vehicle/v1/components/{id}"),
                     status: Some("online".to_string()),
                 },
                 caps: Capabilities::default(),
@@ -284,34 +283,40 @@ mod tests {
 
     #[tokio::test]
     async fn put_log_config_accepts_known_contexts() {
-        // Both spec-defined context types (C-121) are accepted → 204.
-        for ctx in ["rfc5424", "autosar-dlt"] {
-            let status = put_log_config(
-                State(state_with_ecu()),
-                Path("ecu".to_string()),
-                Json(config_with_context(ctx)),
-            )
-            .await
-            .expect("known context is accepted");
-            assert_eq!(status, StatusCode::NO_CONTENT, "context {ctx:?}");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            // Both spec-defined context types (C-121) are accepted → 204.
+            for ctx in ["rfc5424", "autosar-dlt"] {
+                let status = put_log_config(
+                    State(state_with_ecu()),
+                    Path("ecu".to_string()),
+                    Json(config_with_context(ctx)),
+                )
+                .await
+                .expect("known context is accepted");
+                assert_eq!(status, StatusCode::NO_CONTENT, "context {ctx:?}");
+            }
         }
     }
 
     #[tokio::test]
     async fn put_log_config_rejects_unknown_context() {
-        // An out-of-enum context (C-121) is a 400 that names the bad value.
-        let err = put_log_config(
-            State(state_with_ecu()),
-            Path("ecu".to_string()),
-            Json(config_with_context("syslog")),
-        )
-        .await
-        .expect_err("unknown context is rejected");
-        match err {
-            ApiError::BadRequest(msg) => {
-                assert!(msg.contains("syslog"), "message names the bad value: {msg}");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            // An out-of-enum context (C-121) is a 400 that names the bad value.
+            let err = put_log_config(
+                State(state_with_ecu()),
+                Path("ecu".to_string()),
+                Json(config_with_context("syslog")),
+            )
+            .await
+            .expect_err("unknown context is rejected");
+            match err {
+                ApiError::BadRequest(msg) => {
+                    assert!(msg.contains("syslog"), "message names the bad value: {msg}");
+                }
+                other => panic!("expected 400 BadRequest, got {other:?}"),
             }
-            other => panic!("expected 400 BadRequest, got {other:?}"),
         }
     }
 }

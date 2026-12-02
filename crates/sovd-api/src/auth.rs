@@ -310,7 +310,6 @@ enum Validator {
     },
     /// Test-only: always authenticates, with a fixed scope set.
     #[cfg(test)]
-    #[cfg(feature = "legacy-tree")]
     TestScoped {
         scopes: Vec<String>,
     },
@@ -332,7 +331,6 @@ impl AuthContext {
 
     /// Test-only: a context that authenticates any request with fixed scopes.
     #[cfg(test)]
-    #[cfg(feature = "legacy-tree")]
     pub(crate) fn test_scoped(scopes: Vec<&str>) -> Self {
         Self {
             validator: Validator::TestScoped {
@@ -438,7 +436,6 @@ impl AuthContext {
                 Ok(ClientContext { subject, scopes })
             }
             #[cfg(test)]
-            #[cfg(feature = "legacy-tree")]
             Validator::TestScoped { scopes } => Ok(ClientContext {
                 subject: "test".to_string(),
                 scopes: scopes.clone(),
@@ -845,6 +842,18 @@ mod tests {
         assert_eq!(component_in_path("/admin/definitions"), None);
     }
 
+    #[test]
+    fn split_path_matches_the_v1_base_segment() {
+        assert_eq!(
+            Tree::split_path("/v1/components"),
+            Some((Tree::V1, "/components"))
+        );
+        assert_eq!(Tree::split_path("/v1"), None);
+        assert_eq!(Tree::split_path("/v1x/components"), None);
+        assert_eq!(Tree::split_path("/vehicle/v2/components"), None);
+        assert_eq!(Tree::split_path("/health"), None);
+    }
+
     #[cfg(feature = "legacy-tree")]
     #[test]
     fn split_path_matches_whole_base_segments() {
@@ -1110,36 +1119,39 @@ mod tests {
         assert!(colliding.can_access_component("admin"));
     }
 
-    #[cfg(feature = "legacy-tree")]
     #[test]
     fn component_in_path_extraction() {
-        assert_eq!(
-            component_in_path("/vehicle/v1/components/engine_ecu"),
-            Some("engine_ecu")
-        );
-        assert_eq!(
-            component_in_path("/vehicle/v1/components/engine_ecu/data/rpm"),
-            Some("engine_ecu")
-        );
-        assert_eq!(
-            component_in_path("/vehicle/v1/components/gw/apps/child/data"),
-            Some("gw")
-        );
-        assert_eq!(component_in_path("/vehicle/v1/components"), None);
-        assert_eq!(component_in_path("/vehicle/v1/components/"), None);
+        for tree in Tree::ALL {
+            let b = tree.base();
+            assert_eq!(
+                component_in_path(&format!("{b}/components/engine_ecu")),
+                Some("engine_ecu"),
+                "{b}"
+            );
+            assert_eq!(
+                component_in_path(&format!("{b}/components/engine_ecu/data/rpm")),
+                Some("engine_ecu"),
+                "{b}"
+            );
+            assert_eq!(
+                component_in_path(&format!("{b}/components/gw/apps/child/data")),
+                Some("gw"),
+                "{b}"
+            );
+            assert_eq!(component_in_path(&format!("{b}/components")), None, "{b}");
+            assert_eq!(component_in_path(&format!("{b}/components/")), None, "{b}");
+        }
         assert_eq!(component_in_path("/admin/definitions"), None);
         assert_eq!(component_in_path("/health"), None);
     }
 
     // --- router-level enforcement + enumeration filtering (C-031) ---
 
-    #[cfg(feature = "legacy-tree")]
     struct MockBackend {
         info: sovd_core::EntityInfo,
         caps: sovd_core::Capabilities,
     }
 
-    #[cfg(feature = "legacy-tree")]
     #[async_trait::async_trait]
     impl sovd_core::DiagnosticBackend for MockBackend {
         fn entity_info(&self) -> &sovd_core::EntityInfo {
@@ -1177,7 +1189,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "legacy-tree")]
     fn mock(id: &str) -> std::sync::Arc<dyn sovd_core::DiagnosticBackend> {
         std::sync::Arc::new(MockBackend {
             info: sovd_core::EntityInfo {
@@ -1192,7 +1203,6 @@ mod tests {
         })
     }
 
-    #[cfg(feature = "legacy-tree")]
     #[tokio::test]
     async fn scope_enforcement_and_filtering_e2e() {
         use crate::AppState;
@@ -1208,56 +1218,63 @@ mod tests {
         let auth = Arc::new(AuthContext::test_scoped(vec!["component:engine_ecu"]));
         let app = crate::create_router(AppState::new(backends).with_auth(auth));
 
-        // in-scope component → 200
-        let r = app
-            .clone()
-            .oneshot(
-                Request::get("/vehicle/v1/components/engine_ecu")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK, "in-scope component reachable");
+        for tree in Tree::ALL {
+            eprintln!("tree: {tree:?}");
+            // in-scope component → 200
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("{}/components/engine_ecu", tree.base()))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "in-scope component reachable");
 
-        // out-of-scope component → 401
-        let r = app
-            .clone()
-            .oneshot(
-                Request::get("/vehicle/v1/components/body_ecu")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            r.status(),
-            StatusCode::UNAUTHORIZED,
-            "out-of-scope component denied"
-        );
+            // out-of-scope component → 403 on `/v1`, 401 on the legacy tree
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("{}/components/body_ecu", tree.base()))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                r.status(),
+                match tree {
+                    Tree::V1 => StatusCode::FORBIDDEN,
+                    #[cfg(feature = "legacy-tree")]
+                    Tree::Legacy => StatusCode::UNAUTHORIZED,
+                },
+                "{tree:?}: out-of-scope component denied"
+            );
 
-        // enumeration filtered to in-scope only (C-031 non-leakage)
-        let r = app
-            .clone()
-            .oneshot(
-                Request::get("/vehicle/v1/components")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let items = json["items"].as_array().unwrap();
-        assert_eq!(
-            items.len(),
-            1,
-            "listing must not leak out-of-scope components"
-        );
-        assert_eq!(items[0]["id"], "engine_ecu");
+            // enumeration filtered to in-scope only (C-031 non-leakage)
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("{}/components", tree.base()))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let items = json["items"].as_array().unwrap();
+            assert_eq!(
+                items.len(),
+                1,
+                "listing must not leak out-of-scope components"
+            );
+            assert_eq!(items[0]["id"], "engine_ecu");
+        }
 
         // public path → 200 without auth
         let r = app
