@@ -75,6 +75,79 @@ pub struct ComponentCapabilities {
     /// §7.12 configurations collection (read/write/reset configurations).
     #[serde(default)]
     pub configurations: bool,
+    /// Vendor extension: the component's x-update executor properties.
+    /// Absent when the server does not advertise them → `None`.
+    #[serde(default, rename = "x-update", skip_serializing_if = "Option::is_none")]
+    pub x_update: Option<XUpdateCapability>,
+}
+
+/// `capabilities.x-update` member of a component (`docs/x-update.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XUpdateCapability {
+    /// Whether an update pauses in trial for a verdict (`true`) or completes
+    /// without one (`false`). `None` when the server cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<bool>,
+    /// Where that verdict is given. Served under `/v1` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict_scope: Option<VerdictScope>,
+    /// The transfer modes the executor supports, preferred first (`push`,
+    /// `pull`). Strings, so a future mode does not fail the parse. Served
+    /// under `/v1` only; empty when absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transfer: Vec<String>,
+}
+
+/// Where a verdict (commit / rollback) on an update is settled — the
+/// `x-update.verdict_scope` member a `/v1` server serves on an update's status
+/// and on a component's `capabilities.x-update` (`docs/x-update.md`).
+///
+/// Open: a value this client does not know parses as [`VerdictScope::Other`]
+/// instead of failing the whole answer, as the other x-update members are kept
+/// as strings for the same reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerdictScope {
+    /// `update`: each update is settled by its own verdict verbs.
+    Update,
+    /// `node`: the update is a member of a node transaction, settled by the
+    /// node operation; a per-update verdict is refused (409).
+    Node,
+    /// A value this client does not know, as served.
+    Other(String),
+}
+
+impl VerdictScope {
+    /// The wire value.
+    pub fn as_str(&self) -> &str {
+        match self {
+            VerdictScope::Update => "update",
+            VerdictScope::Node => "node",
+            VerdictScope::Other(s) => s,
+        }
+    }
+}
+
+impl std::fmt::Display for VerdictScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for VerdictScope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for VerdictScope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(match s.as_str() {
+            "update" => VerdictScope::Update,
+            "node" => VerdictScope::Node,
+            _ => VerdictScope::Other(s),
+        })
+    }
 }
 
 /// List of components response
@@ -1223,5 +1296,57 @@ mod cursor_wire_tests {
         assert_eq!(it.id, "abc");
         assert_eq!(it.size, 42);
         assert_eq!(it.source.as_deref(), Some("svc"));
+    }
+}
+
+#[cfg(test)]
+mod x_update_capability_tests {
+    use super::*;
+
+    /// A `/v1` component's `capabilities.x-update`, as the server serves it.
+    #[test]
+    fn v1_capability_parses() {
+        let body = r#"{"software_update":true,
+            "x-update":{"verdict":true,"verdict_scope":"node","transfer":["pull","push"]}}"#;
+        let caps: ComponentCapabilities = serde_json::from_str(body).unwrap();
+        let x = caps.x_update.unwrap();
+        assert_eq!(x.verdict, Some(true));
+        assert_eq!(x.verdict_scope, Some(VerdictScope::Node));
+        assert_eq!(x.transfer, ["pull", "push"]);
+    }
+
+    /// A legacy capability (`verdict` only) and one without `x-update` parse as before
+    /// and re-serialize without the members they lack.
+    #[test]
+    fn legacy_capability_parses_and_round_trips() {
+        let caps: ComponentCapabilities =
+            serde_json::from_str(r#"{"x-update":{"verdict":false}}"#).unwrap();
+        let x = caps.x_update.clone().unwrap();
+        assert_eq!((x.verdict, x.verdict_scope), (Some(false), None));
+        assert!(x.transfer.is_empty());
+        let json = serde_json::to_value(&caps).unwrap();
+        assert_eq!(json["x-update"], serde_json::json!({"verdict": false}));
+
+        let none: ComponentCapabilities = serde_json::from_str(r#"{"read_data":true}"#).unwrap();
+        assert!(none.x_update.is_none());
+        assert!(serde_json::to_value(&none)
+            .unwrap()
+            .get("x-update")
+            .is_none());
+    }
+
+    /// A scope this client does not know keeps the answer parseable.
+    #[test]
+    fn unknown_verdict_scope_is_kept() {
+        let x: XUpdateCapability =
+            serde_json::from_str(r#"{"verdict":true,"verdict_scope":"fleet"}"#).unwrap();
+        let scope = x.verdict_scope.unwrap();
+        assert_eq!(scope, VerdictScope::Other("fleet".into()));
+        assert_eq!(scope.to_string(), "fleet");
+        assert_eq!(VerdictScope::Node.to_string(), "node");
+        assert_eq!(
+            serde_json::to_value(VerdictScope::Update).unwrap(),
+            serde_json::json!("update")
+        );
     }
 }

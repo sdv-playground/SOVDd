@@ -20,7 +20,7 @@ use sovd_client::{FlashConfig, FlashError, SovdClientError};
 use sovd_core::{
     ActivationState, BackendError, BackendResult, Capabilities, DataValue, DiagnosticBackend,
     EntityInfo, FaultFilter, FaultsResult, FlashProgress, FlashState, FlashStatus,
-    OperationExecution, OperationInfo, PackageStream, ParameterInfo,
+    OperationExecution, OperationInfo, PackageStream, ParameterInfo, VerdictScope,
 };
 
 // =============================================================================
@@ -31,10 +31,16 @@ struct Mock {
     info: EntityInfo,
     capabilities: Capabilities,
     flash_state: Mutex<FlashState>,
+    verdict_scope: VerdictScope,
 }
 
 impl Mock {
     fn new(id: &str) -> Arc<Self> {
+        Self::scoped(id, VerdictScope::Update)
+    }
+
+    /// A mock whose updates are settled at `verdict_scope`.
+    fn scoped(id: &str, verdict_scope: VerdictScope) -> Arc<Self> {
         Arc::new(Self {
             info: EntityInfo {
                 id: id.into(),
@@ -49,6 +55,7 @@ impl Mock {
                 ..Default::default()
             },
             flash_state: Mutex::new(FlashState::Transferring),
+            verdict_scope,
         })
     }
 
@@ -67,6 +74,9 @@ impl DiagnosticBackend for Mock {
     }
     fn update_shape(&self) -> &'static str {
         "singleshot"
+    }
+    fn verdict_scope(&self) -> VerdictScope {
+        self.verdict_scope
     }
     async fn list_parameters(&self) -> BackendResult<Vec<ParameterInfo>> {
         Ok(vec![ParameterInfo {
@@ -191,9 +201,19 @@ impl Server {
     /// (when given) in front of the router: an auth layer, a rate limiter, a failing or
     /// restarting server.
     async fn start_answering(ids: &[&str], node: bool, subcomponents: Option<StatusCode>) -> Self {
-        let backends = ids
-            .iter()
-            .map(|id| (id.to_string(), Mock::new(id) as Arc<dyn DiagnosticBackend>))
+        let mocks = ids.iter().map(|id| Mock::new(id)).collect();
+        Self::start_mocks(mocks, node, subcomponents).await
+    }
+
+    /// [`start_answering`](Self::start_answering) over the given mocks.
+    async fn start_mocks(
+        mocks: Vec<Arc<Mock>>,
+        node: bool,
+        subcomponents: Option<StatusCode>,
+    ) -> Self {
+        let backends = mocks
+            .into_iter()
+            .map(|m| (m.info.id.clone(), m as Arc<dyn DiagnosticBackend>))
             .collect();
         let mut state = AppState::new(backends);
         if node {
@@ -688,6 +708,85 @@ async fn resolved_paths_are_reused_without_discovery() {
             "GET /v1/components/hpc/subcomponents/vm2/updates",
         ]
     );
+}
+
+// =============================================================================
+// x-update: verdict scope and target (served under `/v1` only)
+// =============================================================================
+
+/// `vm1` settled by the node operation, `vm2` per update, on a node server.
+async fn scoped_server() -> Server {
+    let mocks = vec![
+        Mock::scoped("vm1", VerdictScope::Node),
+        Mock::scoped("vm2", VerdictScope::Update),
+    ];
+    Server::start_mocks(mocks, true, None).await
+}
+
+#[cfg(feature = "dialect-v1")]
+#[tokio::test]
+async fn v1_answers_carry_verdict_scope_and_target() {
+    let s = scoped_server().await;
+    let client = SovdClient::new(&s.base())
+        .unwrap()
+        .with_dialect(Dialect::V1)
+        .await
+        .unwrap();
+    for (id, scope) in [
+        ("vm1", sovd_client::VerdictScope::Node),
+        ("vm2", sovd_client::VerdictScope::Update),
+    ] {
+        let caps = client
+            .get_component(id)
+            .await
+            .unwrap()
+            .capabilities
+            .unwrap();
+        let x = caps.x_update.expect("capabilities.x-update");
+        assert_eq!(x.verdict, Some(false), "{id}");
+        assert_eq!(x.verdict_scope.as_ref(), Some(&scope), "{id}");
+        assert_eq!(x.transfer, ["push"], "{id}");
+
+        let fc = FlashClient::for_sovd(&s.base(), id)
+            .unwrap()
+            .with_dialect(Dialect::V1)
+            .await
+            .unwrap();
+        fc.open_update_with("Kernel", "1.0").await.unwrap();
+        let status = fc.spec_status().await.unwrap();
+        assert_eq!(status.verdict_scope(), Some(&scope), "{id}");
+        assert_eq!(status.target(), Some(id), "{id}");
+    }
+}
+
+#[cfg(feature = "dialect-legacy")]
+#[tokio::test]
+async fn legacy_answers_carry_no_verdict_scope_or_target() {
+    let s = scoped_server().await;
+    let client = SovdClient::new(&s.base())
+        .unwrap()
+        .with_dialect(Dialect::Legacy)
+        .await
+        .unwrap();
+    let caps = client
+        .get_component("vm1")
+        .await
+        .unwrap()
+        .capabilities
+        .unwrap();
+    let x = caps.x_update.expect("capabilities.x-update");
+    assert_eq!((x.verdict, x.verdict_scope), (Some(false), None));
+    assert!(x.transfer.is_empty());
+
+    let fc = FlashClient::for_sovd(&s.base(), "vm1")
+        .unwrap()
+        .with_dialect(Dialect::Legacy)
+        .await
+        .unwrap();
+    fc.open_update_with("Kernel", "1.0").await.unwrap();
+    let status = fc.spec_status().await.unwrap();
+    assert!(status.x_update.is_some());
+    assert_eq!((status.verdict_scope(), status.target()), (None, None));
 }
 
 // =============================================================================
