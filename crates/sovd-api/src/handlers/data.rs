@@ -147,6 +147,7 @@ pub(crate) fn data_read_body(tree: Tree, read: DidResponse) -> Response {
             data: read.value,
         })
         .into_response(),
+        #[cfg(feature = "legacy-tree")]
         Tree::Legacy => Json(read).into_response(),
     }
 }

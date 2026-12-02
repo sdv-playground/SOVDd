@@ -14,6 +14,8 @@
 //!
 //! Same in-process `TestServer` pattern as `data_categories.rs`.
 
+#![cfg(feature = "legacy-tree")]
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

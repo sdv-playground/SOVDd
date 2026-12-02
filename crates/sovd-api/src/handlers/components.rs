@@ -269,8 +269,8 @@ pub(crate) async fn node_collection(
         std::collections::BTreeMap::<String, (Option<String>, Option<DataCategory>)>::new();
     let extensions = state.capability_extensions();
     for (template, item) in extensions.paths.iter().chain(&extensions.v1_paths) {
-        let Some(rest) = Tree::split_path(template)
-            .and_then(|(_, rest)| rest.strip_prefix(&format!("/{collection}/")))
+        let Some(rest) = crate::strip_base(template)
+            .and_then(|rest| rest.strip_prefix(&format!("/{collection}/")))
         else {
             continue;
         };

@@ -156,6 +156,7 @@ impl DiagnosticBackend for RelaunchBackend {
 // ---------------------------------------------------------------------------
 
 const V1: &str = "/v1";
+#[cfg(feature = "legacy-tree")]
 const LEGACY: &str = "/vehicle/v1";
 
 async fn server() -> TestServer {
@@ -282,6 +283,7 @@ async fn v1_node_only_entity_is_405_precondition_not_fulfilled() {
 // GET status — Table 280 C2 `restart` link, both trees
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn restart_link_only_when_the_entity_controls_its_restart() {
     let server = server().await;
@@ -308,6 +310,7 @@ async fn restart_link_only_when_the_entity_controls_its_restart() {
 // Legacy tree — frozen vendor body
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_ecu_reset_only_backend_reports_completed() {
     let server = server().await;
@@ -327,6 +330,7 @@ async fn legacy_ecu_reset_only_backend_reports_completed() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_initiated_outcome_reports_running() {
     let server = server().await;
@@ -338,6 +342,7 @@ async fn legacy_initiated_outcome_reports_running() {
     assert_eq!(body["power_down_time"], 5);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_app_route_initiated_outcome_reports_running() {
     let server = server().await;
@@ -353,6 +358,7 @@ async fn legacy_app_route_initiated_outcome_reports_running() {
         .starts_with("/vehicle/v1/components/relaunch/apps/vm/status/restart/"));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_unsupported_reset_is_501_not_fatal() {
     let server = server().await;

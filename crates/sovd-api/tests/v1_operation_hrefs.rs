@@ -230,6 +230,7 @@ async fn v1_operations_render_no_legacy_href_with_a_node() {
     assert_eq!(status, 404);
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_operations_are_unchanged_with_a_node() {
     let node = server(true).await;

@@ -83,6 +83,7 @@ async fn delete_during_execute_is_405() {
         let resp = send(&server, Method::DELETE, &update, &[], None).await;
         let expected = match tree {
             Tree::V1 => 405,
+            #[cfg(feature = "legacy-tree")]
             Tree::Legacy => 204,
         };
         assert_eq!(
@@ -114,6 +115,7 @@ async fn registration_without_id_gets_server_id() {
     for tree in Tree::ALL {
         let server = server().await;
         let resp = register(&server, tree, json!({})).await;
+        #[cfg(feature = "legacy-tree")]
         if tree == Tree::Legacy {
             assert_eq!(resp.status().as_u16(), 400, "{tree:?}");
             continue;
@@ -140,6 +142,7 @@ async fn registered_state_name() {
         let body = status(&server, &update).await;
         let expected = match tree {
             Tree::V1 => "REGISTERED",
+            #[cfg(feature = "legacy-tree")]
             Tree::Legacy => "READY",
         };
         assert_eq!(body["x-update"]["state"], expected, "{update}: {body}");

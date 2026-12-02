@@ -202,6 +202,7 @@ pub async fn reset_log_config(
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{

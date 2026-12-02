@@ -76,6 +76,7 @@ pub struct VersionInfoResponse {
 ///     valid SemVer 2.0.0.
 pub const API_VERSIONS: &[(&str, &str, &str)] = &[
     ("v1", Tree::V1.base(), "1.1.0"),
+    #[cfg(feature = "legacy-tree")]
     ("v1", Tree::Legacy.base(), "1.1.0"),
 ];
 
@@ -153,8 +154,9 @@ pub async fn not_found_fallback(
         let entity = entity.strip_suffix('/').unwrap_or(entity);
         if !entity.is_empty() {
             // Render under the entity's own tree; a path under no base keeps
-            // the `/vehicle/v1` rendering it always had.
-            let tree = Tree::split_path(entity).map_or(Tree::Legacy, |(tree, _)| tree);
+            // the `/vehicle/v1` rendering it always had (`/v1` without the
+            // legacy tree).
+            let tree = Tree::split_path(entity).map_or(UNBASED_DOCS_TREE, |(tree, _)| tree);
             let mut doc =
                 build_capability_doc_for(tree, Some(entity), state.capability_extensions());
             if let Some(node) = state.node().filter(|_| tree == Tree::V1) {
@@ -182,16 +184,26 @@ pub async fn method_not_allowed_fallback(
     (StatusCode::METHOD_NOT_ALLOWED, axum::Json(err))
 }
 
+/// The tree a scoped `{entity}/docs` under no base is rendered under.
+#[cfg(feature = "legacy-tree")]
+const UNBASED_DOCS_TREE: Tree = Tree::Legacy;
+/// The tree a scoped `{entity}/docs` under no base is rendered under.
+#[cfg(not(feature = "legacy-tree"))]
+const UNBASED_DOCS_TREE: Tree = Tree::V1;
+
 /// The legacy-only restart execution stub (see `restart_status_routes`).
+#[cfg(feature = "legacy-tree")]
 const LEGACY_RESTART_EXECUTION: &str = "/components/{component_id}/status/restart/{exec_id}";
 
 /// Whether `entry` is listed on `/v1` only: the part read-back (the frozen
 /// legacy tree keeps its 405 there) and execute, whose `/v1` form is
 /// always orchestrated (the frozen legacy document never listed it).
+#[cfg(feature = "legacy-tree")]
 fn v1_only(entry: &PathEntry) -> bool {
     entry.method == "GET" && entry.path.ends_with("/bulk-data/{part_id}") || is_execute(entry)
 }
 
+#[cfg(feature = "legacy-tree")]
 fn is_execute(entry: &PathEntry) -> bool {
     entry.method == "PUT" && entry.path.ends_with("/updates/{update_id}/execute")
 }
@@ -612,6 +624,7 @@ const PATHS: &[PathEntry] = &[
         path: "/components/{component_id}/status/restart",
         summary: "Restart the entity — 202 + Location.",
     },
+    #[cfg(feature = "legacy-tree")]
     PathEntry {
         method: "GET",
         path: LEGACY_RESTART_EXECUTION,
@@ -698,12 +711,14 @@ pub async fn capability_description(
 /// Build the `/vehicle/v1` OpenAPI 3.1.0 capability description (§7.5,
 /// C-063) with no embedder extensions — a thin wrapper over
 /// [`build_capability_doc_for`].
+#[cfg(feature = "legacy-tree")]
 pub fn build_capability_doc(scope: Option<&str>) -> serde_json::Value {
     build_capability_doc_ext(scope, &CapabilityExtensions::default())
 }
 
 /// Build the `/vehicle/v1` capability description — [`build_capability_doc_for`]
 /// with [`Tree::Legacy`].
+#[cfg(feature = "legacy-tree")]
 pub fn build_capability_doc_ext(
     scope: Option<&str>,
     extensions: &CapabilityExtensions,
@@ -757,9 +772,11 @@ pub fn build_capability_doc_for(
     let mut paths = serde_json::Map::new();
     for entry in PATHS {
         // The restart execution stub is mounted on the legacy tree only.
+        #[cfg(feature = "legacy-tree")]
         if tree == Tree::V1 && entry.path == LEGACY_RESTART_EXECUTION {
             continue;
         }
+        #[cfg(feature = "legacy-tree")]
         if tree == Tree::Legacy && v1_only(entry) {
             continue;
         }
@@ -796,8 +813,8 @@ pub fn build_capability_doc_for(
     // the embedder owns its meaning.
     let v1_paths = extensions.v1_paths.iter().filter(|_| tree == Tree::V1);
     for (template, item) in extensions.paths.iter().chain(v1_paths) {
-        let template = match Tree::split_path(template) {
-            Some((_, rest)) => format!("{}{rest}", tree.base()),
+        let template = match crate::strip_base(template) {
+            Some(rest) => format!("{}{rest}", tree.base()),
             None => template.clone(),
         };
         let Some(emitted) = emit_scoped_path(&template, &scope_segs) else {
@@ -1028,6 +1045,32 @@ fn emit_scoped_path(template: &str, scope_segs: &[&str]) -> Option<String> {
     Some(out)
 }
 
+/// The `x-ota-control` summary of [`sovd_extensions`]; it names the legacy
+/// tree where that tree is served.
+#[cfg(feature = "legacy-tree")]
+const X_OTA_CONTROL_SUMMARY: &str = "Execute-phase control for orchestrators \
+    that drive the trial verdict (commit / \
+    rollback) out-of-band. Implied on /v1, \
+    where every execute is orchestrated: the \
+    parameter may be left out, and any other \
+    value answers 400 incomplete-request \
+    (opt-in on the deprecated /vehicle/v1 tree). \
+    x-ota-force-rollback unconditionally clears \
+    stuck backend trial state when no in-flight \
+    update_id exists.";
+/// The `x-ota-control` summary of [`sovd_extensions`]; it names the legacy
+/// tree where that tree is served.
+#[cfg(not(feature = "legacy-tree"))]
+const X_OTA_CONTROL_SUMMARY: &str = "Execute-phase control for orchestrators \
+    that drive the trial verdict (commit / \
+    rollback) out-of-band. Implied on /v1, \
+    where every execute is orchestrated: the \
+    parameter may be left out, and any other \
+    value answers 400 incomplete-request. \
+    x-ota-force-rollback unconditionally clears \
+    stuck backend trial state when no in-flight \
+    update_id exists.";
+
 /// `GET /.well-known/sovd-extensions` — discovery doc listing the
 /// vendor extensions this server adds to the spec wire.  Lets
 /// conformance scanners enumerate documented deviations rather than
@@ -1054,16 +1097,7 @@ pub async fn sovd_extensions() -> Json<serde_json::Value> {
                 ],
                 "fields": ["x-ota-substate"],
                 "spec":   "tasks/spec-aligned-updates-wire.md sec 2.2",
-                "summary": "Execute-phase control for orchestrators \
-                            that drive the trial verdict (commit / \
-                            rollback) out-of-band. Implied on /v1, \
-                            where every execute is orchestrated: the \
-                            parameter may be left out, and any other \
-                            value answers 400 incomplete-request \
-                            (opt-in on the deprecated /vehicle/v1 tree). \
-                            x-ota-force-rollback unconditionally clears \
-                            stuck backend trial state when no in-flight \
-                            update_id exists."
+                "summary": X_OTA_CONTROL_SUMMARY
             },
             "x-update": {
                 "kind":   "lifecycle verb + status member + capability flag",

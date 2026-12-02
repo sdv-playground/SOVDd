@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sovd_client::testing::TestServer;
+#[cfg(feature = "legacy-tree")]
 use sovd_conv::DidStore;
 use sovd_core::{
     BackendError, BackendResult, Capabilities, DataValue, DiagnosticBackend, EntityInfo,
@@ -126,6 +127,7 @@ async fn create_test_server() -> TestServer {
         .expect("Failed to start test server")
 }
 
+#[cfg(feature = "legacy-tree")]
 async fn create_test_server_with_store(did_store: Arc<DidStore>) -> TestServer {
     let backend = Arc::new(MockBackend::new("example_ecu"));
     let mut backends = HashMap::new();
@@ -273,6 +275,7 @@ dids:
 // Data Read Tests with Conversion
 // =============================================================================
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_data_with_conversion() {
     let server = create_test_server().await;
@@ -299,6 +302,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_data_without_conversion() {
     let server = create_test_server().await;
@@ -311,6 +315,7 @@ async fn test_read_data_without_conversion() {
     assert_eq!(response.converted, Some(false));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_data_raw_mode() {
     let server = create_test_server().await;
@@ -333,6 +338,7 @@ dids:
     assert_eq!(response.converted, Some(false));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_read_rpm_with_scale() {
     let server = create_test_server().await;
@@ -356,6 +362,7 @@ dids:
     assert_eq!(response.unit.as_deref(), Some("rpm"));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_preloaded_did_store() {
     // Create DidStore with pre-loaded definitions
@@ -376,6 +383,7 @@ async fn test_preloaded_did_store() {
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_list_parameters_shows_registered_dids() {
     let server = create_test_server().await;
@@ -539,6 +547,7 @@ async fn create_advanced_test_server() -> TestServer {
         .expect("Failed to start test server")
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_string_type() {
     let server = create_advanced_test_server().await;
@@ -559,6 +568,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_enum_type() {
     let server = create_advanced_test_server().await;
@@ -585,6 +595,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_bitfield_type() {
     let server = create_advanced_test_server().await;
@@ -613,6 +624,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_labeled_array_type() {
     let server = create_advanced_test_server().await;
@@ -641,6 +653,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_2d_map_with_axes() {
     let server = create_advanced_test_server().await;
@@ -684,6 +697,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_little_endian_byte_order() {
     let server = create_advanced_test_server().await;
@@ -708,6 +722,7 @@ dids:
     assert_eq!(response.converted, Some(true));
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_histogram_type() {
     let server = create_advanced_test_server().await;
@@ -853,6 +868,7 @@ dids:
     assert_eq!(defs.meta.as_ref().unwrap()["version"], "1.0");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_multi_bit_bitfield() {
     let server = create_advanced_test_server().await;
@@ -896,6 +912,7 @@ dids:
 // Full Workflow Test
 // =============================================================================
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn test_full_workflow_with_client() {
     let server = create_test_server().await;

@@ -906,6 +906,7 @@ async fn an_unknown_member_answers_what_an_unknown_component_does() {
 }
 
 /// `dual_base.rs`'s legacy snapshot, served by a server with a node.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_legacy_tree_is_unchanged_with_a_node() {
     let node = node_server(state()).await;
@@ -960,7 +961,9 @@ async fn the_legacy_tree_is_unchanged_with_a_node() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 const LEGACY_COMPONENTS: &str = r#"{"items":[{"href":"/vehicle/v1/components/ecu_a","id":"ecu_a","name":"ecu_a ecu","type":"ecu"},{"href":"/vehicle/v1/components/ecu_b","id":"ecu_b","name":"ecu_b ecu","type":"ecu"}]}"#;
+#[cfg(feature = "legacy-tree")]
 const LEGACY_REGISTER_LOCATION: &str = "/vehicle/v1/components/ecu_a/updates/u1";
 
 #[tokio::test]
@@ -1032,6 +1035,7 @@ async fn the_v1_docs_list_the_node_forms_only() {
     );
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn v1_only_contributed_paths_are_listed_on_v1_only() {
     let ordinary = serde_json::json!({ "get": { "summary": "Update state" } });

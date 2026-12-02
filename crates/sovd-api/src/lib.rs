@@ -46,19 +46,26 @@ use tower_http::trace::TraceLayer;
 pub enum Tree {
     /// `/v1` — the spec base (ISO 17978-3 §5.6), advertised first.
     V1,
-    /// `/vehicle/v1` — the original base, kept for existing clients.
+    /// `/vehicle/v1` — the original base, kept for existing clients. Only
+    /// with the `legacy-tree` feature.
+    #[cfg(feature = "legacy-tree")]
     Legacy,
 }
 
 impl Tree {
     /// Every mounted tree, in advertised (`/version-info`) order.
+    #[cfg(feature = "legacy-tree")]
     pub const ALL: [Tree; 2] = [Tree::V1, Tree::Legacy];
+    /// Every mounted tree, in advertised (`/version-info`) order.
+    #[cfg(not(feature = "legacy-tree"))]
+    pub const ALL: [Tree; 1] = [Tree::V1];
 
     /// The base path this tree is mounted under.
     pub const fn base(self) -> &'static str {
         match self {
             Tree::V1 => "/v1",
-            Tree::Legacy => "/vehicle/v1",
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy => ORIGINAL_BASE,
         }
     }
 
@@ -94,11 +101,38 @@ impl Tree {
     /// for a path under a base. `None` for the bare base and other paths.
     pub fn split_path(path: &str) -> Option<(Tree, &str)> {
         // Longest base first, so a future base nested in another can't shadow it.
-        [Tree::Legacy, Tree::V1].into_iter().find_map(|tree| {
+        [
+            #[cfg(feature = "legacy-tree")]
+            Tree::Legacy,
+            Tree::V1,
+        ]
+        .into_iter()
+        .find_map(|tree| {
             let rest = path.strip_prefix(tree.base())?;
             rest.starts_with('/').then_some((tree, rest))
         })
     }
+}
+
+/// The original base, `/vehicle/v1`. Embedders and backends may spell
+/// contributed paths and hrefs under it; the library reads that spelling in
+/// every build and renders it on the requested tree ([`strip_base`]). It is an
+/// input spelling, not a served tree: that is [`Tree::Legacy`], mounted only
+/// with the `legacy-tree` feature.
+const ORIGINAL_BASE: &str = "/vehicle/v1";
+
+/// The remainder (starting with '/') of a contributed path or href spelled
+/// under either base, `/v1` or [`ORIGINAL_BASE`], in every build; `None` for
+/// the bare base and other paths. Input only: requests are routed by
+/// [`Tree::split_path`].
+pub(crate) fn strip_base(path: &str) -> Option<&str> {
+    // Longest base first, as in `Tree::split_path`.
+    [ORIGINAL_BASE, Tree::V1.base()]
+        .into_iter()
+        .find_map(|base| {
+            let rest = path.strip_prefix(base)?;
+            rest.starts_with('/').then_some(rest)
+        })
 }
 
 /// Create the SOVD REST API router with the given application state
@@ -153,8 +187,11 @@ pub fn create_router(state: AppState) -> Router {
                 .delete(handlers::definitions::delete_definition),
         )
         // The entity API, mounted under every base path (`Tree::ALL`).
-        .merge(api_routes(Tree::V1))
-        .merge(api_routes(Tree::Legacy))
+        .merge(
+            Tree::ALL
+                .into_iter()
+                .fold(Router::new(), |api, tree| api.merge(api_routes(tree))),
+        )
         .merge(node_routes(state.node()))
         .merge(node_data_routes(state.node_data()))
         // Fallback for unknown paths / methods so the error body
@@ -603,6 +640,7 @@ fn api_routes(tree: Tree) -> Router<AppState> {
             match tree {
                 Tree::V1 => put(handlers::updates::put_bulk_data_part)
                     .get(handlers::updates::get_bulk_data_part),
+                #[cfg(feature = "legacy-tree")]
                 Tree::Legacy => put(handlers::updates::put_bulk_data_part),
             },
         )
@@ -684,6 +722,7 @@ fn api_routes(tree: Tree) -> Router<AppState> {
             match tree {
                 Tree::V1 => put(handlers::updates::put_node_bulk_data_part)
                     .get(handlers::updates::get_node_bulk_data_part),
+                #[cfg(feature = "legacy-tree")]
                 Tree::Legacy => put(handlers::updates::put_node_bulk_data_part),
             },
         )
@@ -771,6 +810,7 @@ fn restart_status_routes(tree: Tree) -> Router<AppState> {
             ),
             get(handlers::sub_entity::status_read),
         ),
+        #[cfg(feature = "legacy-tree")]
         Tree::Legacy => Router::new()
             .route(
                 &format!(

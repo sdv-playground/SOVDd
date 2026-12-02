@@ -34,6 +34,7 @@ async fn out_of_scope_component_is_forbidden() {
         let (status, body) = get(&server, &component, Some("token-a")).await;
         let expected = match tree {
             Tree::V1 => 403,
+            #[cfg(feature = "legacy-tree")]
             Tree::Legacy => 401,
         };
         assert_eq!(status, expected, "{component}");

@@ -246,6 +246,7 @@ pub async fn terminate_execution(
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy-tree")]
 mod tests {
     use super::*;
     use sovd_core::{

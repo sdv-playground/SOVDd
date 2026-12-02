@@ -243,6 +243,7 @@ async fn the_listing_merges_the_provider_items_with_the_capability_rows() {
     }
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_legacy_tree_is_unaffected_by_a_provider() {
     for paths in [

@@ -26,6 +26,7 @@ enum Unknown {
     /// An empty result.
     Empty,
     /// `BackendError::ParameterNotFound`.
+    #[cfg(feature = "legacy-tree")]
     NotFound,
 }
 
@@ -111,6 +112,7 @@ impl DiagnosticBackend for ItemBackend {
         match (id.as_str(), self.unknown) {
             ("rpm", _) => Ok(vec![value("rpm")]),
             (_, Unknown::Empty) => Ok(vec![]),
+            #[cfg(feature = "legacy-tree")]
             (other, Unknown::NotFound) => Err(BackendError::ParameterNotFound(other.to_string())),
         }
     }
@@ -284,6 +286,7 @@ async fn the_node_form_reads_the_v1_only_item() {
 /// and for one that answers `ParameterNotFound`, the legacy tree answers with
 /// the `/v1`-only item exactly as without it, and never asks the `/v1`-only
 /// surface.
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn the_legacy_tree_answers_as_the_backend_without_the_item() {
     for unknown in [Unknown::Empty, Unknown::NotFound] {

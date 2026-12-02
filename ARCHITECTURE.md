@@ -269,6 +269,18 @@ The reference SOVD **app-entity** (ISO §6.5): it exposes synthetic params and o
   `CorsLayer`** (`Any` origin/method/header).
 - `.with_state(state)`.
 
+**The legacy tree is a build feature.** The entity API is mounted under every `Tree::ALL` base:
+`/v1` always, and the frozen legacy `/vehicle/v1` only with the `sovd-api` Cargo feature
+`legacy-tree`, which is on by default. A host that must not serve the legacy tree depends on
+`sovd-api` with `default-features = false`; that build has no `Tree::Legacy` (a host naming it does
+not compile), mounts nothing under `/vehicle/v1` (such a request gets the ordinary 404 of an unknown
+path), and lists only `/v1` in `/version-info` and `/.well-known/sovd-extensions`. Every `/v1`
+response is the same in both builds: paths an embedder contributes and hrefs a backend reports
+spelled under `/vehicle/v1` are still read, and rendered on `/v1`, without the feature. Cargo unifies features across a build: one dependent that keeps
+`sovd-api`'s default features turns the legacy tree back on for the whole binary. A host that must
+not serve it should keep a test that `/vehicle/v1/...` is an unknown path (as
+`crates/sovd-api/tests/no_legacy_tree.rs` does for the crate itself).
+
 ### 6.2 Route groups (in router order)
 
 health · meta (`/version-info`, `/vehicle/v1/docs`, `/.well-known/sovd-extensions`) · components · data

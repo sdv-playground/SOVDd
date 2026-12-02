@@ -5,6 +5,8 @@
 //!
 //! Mirrors the in-process `TestServer` pattern from `data_write_nrc.rs`.
 
+#![cfg(feature = "legacy-tree")]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

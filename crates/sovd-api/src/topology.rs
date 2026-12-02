@@ -123,7 +123,7 @@ impl NodeTopology {
     /// `/v1/{status|updates|operations|data}[/...]` as `/v1/components/{node}/...`. `None` for any
     /// other path, the node-form ones included.
     pub(crate) fn node_form(&self, path: &str) -> Option<String> {
-        let (Tree::V1, rest) = Tree::split_path(path)? else {
+        let Some((Tree::V1, rest)) = Tree::split_path(path) else {
             return None;
         };
         if is_node_level(rest) {

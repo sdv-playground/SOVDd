@@ -134,6 +134,7 @@ async fn node_registration_requires_target() {
         let resp = register_node(&server, tree, json!({ "target": OTA })).await;
         let expected = match tree {
             Tree::V1 => 201,
+            #[cfg(feature = "legacy-tree")]
             Tree::Legacy => 400,
         };
         assert_eq!(resp.status().as_u16(), expected, "{base}: no id");
@@ -195,6 +196,7 @@ async fn node_lifecycle() {
         // `x-update.target` is a `/v1` member; legacy bodies are unchanged.
         let target = match tree {
             Tree::V1 => json!(OTA),
+            #[cfg(feature = "legacy-tree")]
             Tree::Legacy => Value::Null,
         };
         assert_eq!(status(&server, &update).await["x-update"]["target"], target);
@@ -306,6 +308,7 @@ async fn node_scope_follows_component() {
         assert_eq!(resp.status().as_u16(), 201, "{path}");
         let expected = match tree {
             Tree::V1 => 403,
+            #[cfg(feature = "legacy-tree")]
             Tree::Legacy => 401,
         };
 

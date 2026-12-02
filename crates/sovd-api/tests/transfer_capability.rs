@@ -103,6 +103,7 @@ async fn v1_root_transfer_names_only_visible_targets() {
     assert_eq!(keys, targets, "{body}");
 }
 
+#[cfg(feature = "legacy-tree")]
 #[tokio::test]
 async fn legacy_bodies_carry_no_transfer() {
     let server = spawn(state()).await;
