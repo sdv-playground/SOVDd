@@ -274,6 +274,33 @@ pub enum Verdict {
     Rollback,
 }
 
+/// What [`AppState::deliver_verdict`] found and how it ended.
+#[derive(Clone, Debug)]
+pub enum WaitingVerdict {
+    /// No update of the component waits for a verdict: none is registered,
+    /// it has already settled (or another delivery claimed it first), or the
+    /// process restarted and holds no entry. The caller acts on the backend
+    /// itself.
+    NoneWaiting,
+    /// The waiting updates took the verdict and their tasks have settled it;
+    /// one item per update, never empty.
+    Settled(Vec<SettledUpdate>),
+}
+
+/// One update settled by [`AppState::deliver_verdict`]: the entry as its
+/// execute task left it.
+#[derive(Clone, Debug)]
+pub struct SettledUpdate {
+    pub update_id: String,
+    /// `Committed` or `RolledBack` once settled as asked; a failed commit
+    /// keeps the state it had and carries `error`.
+    pub state: UpdateState,
+    /// What the task recorded: `update-execution-failed` for a failed
+    /// commit, `x-ota-verdict-rollback` for a rollback (its message says
+    /// whether `rollback_flash` failed); `None` for a commit that succeeded.
+    pub error: Option<UpdateError>,
+}
+
 impl Status {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -586,6 +613,34 @@ impl AppState {
     /// Get the DID store Arc (for sharing)
     pub fn did_store_arc(&self) -> Arc<DidStore> {
         self.did_store.clone()
+    }
+
+    /// Deliver an embedder's `verdict` (`Commit` or `Rollback`) to every
+    /// update of `component_id` that waits for one after an orchestrated
+    /// execute, and wait until their execute tasks have settled it. This is
+    /// the settle path of an embedder's node operation (docs/x-update.md,
+    /// "Per node"): it is not refused for a member of a node transaction, and
+    /// afterwards the members' status reads COMMITTED or ROLLED_BACK as if a
+    /// per-update verdict had been posted. No route serves it.
+    ///
+    /// Several updates of one component can wait at once (SOVDd keeps one
+    /// entry per update id and leaves sessions to the backend, whose
+    /// `commit_flash` / `rollback_flash` act on the whole component); each
+    /// takes the verdict and is reported.
+    ///
+    /// `Commit` requires the backend's activation state `Activated`, else
+    /// `ApiError::Conflict` and nothing is claimed; `Rollback` has no
+    /// precondition; `Pending` is `ApiError::BadRequest`. Of two concurrent
+    /// deliveries only one claims an update; the other answers
+    /// [`WaitingVerdict::NoneWaiting`]. A failing backend call is not an
+    /// `Err`: it is in the settled update's `error`, as the status shows it.
+    /// No time limit: the call returns when the backend calls do.
+    pub async fn deliver_verdict(
+        &self,
+        component_id: &str,
+        verdict: Verdict,
+    ) -> Result<WaitingVerdict, ApiError> {
+        crate::handlers::updates::deliver_verdict(self, component_id, verdict).await
     }
 
     /// Get the output config for a specific component and output

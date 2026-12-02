@@ -41,7 +41,10 @@ use uuid::Uuid;
 
 use crate::auth::ClientContext;
 use crate::error::ApiError;
-use crate::state::{AppState, Phase, Status, UpdateKey, UpdatePart, UpdateState, UpdatesEntry};
+use crate::state::{
+    AppState, Phase, SettledUpdate, Status, UpdateKey, UpdatePart, UpdateState, UpdatesEntry,
+    Verdict, WaitingVerdict,
+};
 use crate::Tree;
 
 /// Reserved update-package id (§7.18.1.5). On servers that self-select,
@@ -1841,6 +1844,105 @@ fn claim_verdict(
     })?;
     let _ = tx.send_replace(verdict);
     Ok(())
+}
+
+/// [`AppState::deliver_verdict`]. The updates waiting at the start are
+/// claimed in one lock, each only while still the same incarnation in
+/// `awaiting-verdict` with its sender in place (the checks of
+/// [`claim_verdict`]); one that fails them is skipped, not an error, so a
+/// concurrent delivery that lost the race answers `NoneWaiting`.
+pub(crate) async fn deliver_verdict(
+    state: &AppState,
+    component_id: &str,
+    verdict: Verdict,
+) -> Result<WaitingVerdict, ApiError> {
+    let backend = state.get_backend(component_id)?;
+    if verdict == Verdict::Pending {
+        return Err(ApiError::BadRequest(
+            "a delivered verdict is Commit or Rollback".into(),
+        ));
+    }
+    let waiting: Vec<(UpdateKey, Uuid)> = state
+        .updates
+        .0
+        .lock()
+        .iter()
+        .filter(|(key, entry)| {
+            key.component_id() == component_id && awaits_verdict(entry, entry.registration_token)
+        })
+        .map(|(key, entry)| (key.clone(), entry.registration_token))
+        .collect();
+    if waiting.is_empty() {
+        return Ok(WaitingVerdict::NoneWaiting);
+    }
+    if verdict == Verdict::Commit {
+        let activation = backend.get_activation_state().await?;
+        if activation.state != sovd_core::FlashState::Activated {
+            let store = state.updates.0.lock();
+            if !waiting.iter().any(|(key, token)| {
+                store
+                    .get(key)
+                    .is_some_and(|entry| awaits_verdict(entry, *token))
+            }) {
+                // Settled by a concurrent delivery meanwhile.
+                return Ok(WaitingVerdict::NoneWaiting);
+            }
+            return Err(ApiError::Conflict(format!(
+                "x-ota commit requires activation state Activated, got {:?}",
+                activation.state
+            )));
+        }
+    }
+
+    let claimed: Vec<(UpdateKey, Uuid, tokio::sync::watch::Sender<Verdict>)> = {
+        let mut store = state.updates.0.lock();
+        waiting
+            .into_iter()
+            .filter_map(|(key, token)| {
+                let entry = store
+                    .get_mut(&key)
+                    .filter(|entry| awaits_verdict(entry, token))?;
+                let tx = entry.verdict_tx.take()?;
+                tx.send_replace(verdict);
+                Some((key, token, tx))
+            })
+            .collect()
+    };
+    if claimed.is_empty() {
+        return Ok(WaitingVerdict::NoneWaiting);
+    }
+
+    let mut settled = Vec::with_capacity(claimed.len());
+    for (key, token, tx) in claimed {
+        // The execute task holds the channel's only receiver until it
+        // returns, after its last write to the entry (or until it is
+        // aborted); `closed` completes at once if it is already gone.
+        tx.closed().await;
+        let store = state.updates.0.lock();
+        let entry = store
+            .get(&key)
+            .filter(|entry| entry.registration_token == token)
+            .ok_or_else(|| {
+                ApiError::Conflict(format!(
+                    "update {} was deleted or replaced while its verdict was settled",
+                    key.update_id()
+                ))
+            })?;
+        settled.push(SettledUpdate {
+            update_id: key.update_id().to_string(),
+            state: entry.state,
+            error: entry.error.clone(),
+        });
+    }
+    Ok(WaitingVerdict::Settled(settled))
+}
+
+/// Whether `entry` is incarnation `token`, in `awaiting-verdict` and with its
+/// verdict sender in place.
+fn awaits_verdict(entry: &UpdatesEntry, token: Uuid) -> bool {
+    entry.registration_token == token
+        && entry.substate == Some("awaiting-verdict")
+        && entry.verdict_tx.is_some()
 }
 
 /// `GET /vehicle/v1/components/{component_id}/updates/{update_id}/status`
