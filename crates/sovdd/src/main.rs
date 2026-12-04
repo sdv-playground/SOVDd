@@ -129,6 +129,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Install the rustls crypto provider (ring) for in-process TLS. Harmless
     // when TLS is unused; required before building any rustls server config.
+    // rustls 0.23.48 deprecates the ring provider for its lack of post-quantum
+    // algorithms; which provider this daemon ships is a decision of its own.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Parse command-line arguments

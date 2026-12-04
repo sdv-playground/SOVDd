@@ -430,7 +430,8 @@ impl FlashConfig {
         format!("{}/updates/{}", self.base_prefix(), update_id)
     }
 
-    /// `{base_prefix}/updates/{update_id}/bulk-data` — list parts GET.
+    /// `{base_prefix}/updates/{update_id}/bulk-data` — list parts GET; part
+    /// upload POST on `/v1`.
     pub fn updates_bulk_data_path(&self, update_id: &str) -> String {
         format!("{}/updates/{}/bulk-data", self.base_prefix(), update_id)
     }
