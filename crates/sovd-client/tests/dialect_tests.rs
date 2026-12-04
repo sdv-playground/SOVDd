@@ -602,15 +602,21 @@ async fn update_flow_on_every_shape() {
             ],
         );
         let u = format!("{m}/updates/kernel-1.0");
-        let execute = match shape {
-            Shape::Legacy => format!("PUT {u}/execute"),
-            _ => format!("PUT {u}/execute?x-ota-control=orchestrated"),
+        let (upload, execute) = match shape {
+            Shape::Legacy => (
+                format!("PUT {u}/bulk-data/manifest"),
+                format!("PUT {u}/execute"),
+            ),
+            _ => (
+                format!("POST {u}/bulk-data"),
+                format!("PUT {u}/execute?x-ota-control=orchestrated"),
+            ),
         };
         assert_eq!(
             s.take(),
             [
                 format!("POST {m}/updates"),
-                format!("PUT {u}/bulk-data/manifest"),
+                upload,
                 format!("PUT {u}/prepare"),
                 format!("GET {u}/status"),
                 execute,
@@ -618,6 +624,70 @@ async fn update_flow_on_every_shape() {
             ],
             "{shape:?}"
         );
+    }
+}
+
+/// Part uploads: `/v1` names the part in `Content-Disposition` on a §7.20 `POST` (answered 201 +
+/// `Location` + `ETag`), legacy `PUT`s it to its own segment; either way the server stores it
+/// under the same id, `#` and quotes included, and `prepare` takes it.
+#[cfg(all(feature = "dialect-legacy", feature = "dialect-v1"))]
+#[tokio::test]
+async fn part_upload_on_every_shape() {
+    const PARTS: [(&str, &str); 3] = [
+        ("manifest", "manifest"),
+        ("#platform.img", "%23platform.img"),
+        (r#"a "quoted" part"#, "a%20%22quoted%22%20part"),
+    ];
+    /// SHA-256 of `b"bytes"`.
+    const BYTES_SHA256: &str = "277089d91c0bdf4f2e6862ba7e4a07605119431f5d13f726dd352b06f1b206a9";
+    for shape in SHAPES {
+        let s = Server::for_shape(shape).await;
+        let fc = s.flash_client(shape, "vm1").await;
+        fc.open_update_with("Kernel", "1.0").await.unwrap();
+        let m = pick(
+            shape,
+            [
+                "/vehicle/v1/components/vm1",
+                "/v1/components/vm1",
+                "/v1/components/hpc/subcomponents/vm1",
+            ],
+        );
+        let u = format!("{m}/updates/kernel-1.0");
+        let mut expected = vec![format!("POST {m}/updates")];
+        for (part, segment) in PARTS {
+            let up = fc.upload_part(part, b"bytes").await.unwrap();
+            assert_eq!(up.part_id, part, "{shape:?}");
+            assert_eq!(up.size, 5, "{shape:?}");
+            assert_eq!(up.sha256, BYTES_SHA256, "{shape:?}");
+            // `/v1`: the `Location` of the 201.
+            assert_eq!(up.href, format!("{u}/bulk-data/{segment}"), "{shape:?}");
+            expected.push(match shape {
+                Shape::Legacy => format!("PUT {u}/bulk-data/{segment}"),
+                _ => format!("POST {u}/bulk-data"),
+            });
+        }
+        assert_eq!(s.take(), expected, "{shape:?}");
+
+        if shape != Shape::Legacy {
+            let listed: serde_json::Value = reqwest::get(format!("{}{u}/bulk-data", s.base()))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let mut ids: Vec<&str> = listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap())
+                .collect();
+            ids.sort();
+            let mut want: Vec<&str> = PARTS.iter().map(|(p, _)| *p).collect();
+            want.sort();
+            assert_eq!(ids, want, "{shape:?}");
+        }
+        let prepared = fc.prepare().await.unwrap();
+        assert_eq!(prepared.status, "completed", "{shape:?}");
     }
 }
 

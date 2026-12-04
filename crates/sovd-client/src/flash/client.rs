@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! open_update                                 (POST /updates)
-//! upload_part × N                             (PUT  /updates/{id}/bulk-data/{part_id})
+//! upload_part × N                             (POST /updates/{id}/bulk-data on `/v1`;
+//!                                              PUT  /updates/{id}/bulk-data/{part_id} legacy)
 //! prepare                                     (PUT  /updates/{id}/prepare)  — async 202+poll
 //! execute(orchestrated: bool)                 (PUT  /updates/{id}/execute)  — async 202+poll
 //! ecu_reset                                   (PUT  /components/{id}/status/restart)
@@ -29,8 +30,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "dialect-legacy")]
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tracing::{info, instrument};
@@ -42,6 +44,7 @@ use url::Url;
 /// URIs frequently start with `#` (fragment-style identifiers like
 /// `#kernel`) — without encoding, `Url::join` chops the path at the
 /// `#` and the server sees an empty part_id.
+#[cfg(feature = "dialect-legacy")]
 const PART_SEGMENT_ENCODE: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -118,13 +121,22 @@ pub struct OpenUpdateResponse {
     pub executions_href: String,
 }
 
-/// Reply from `PUT /updates/{id}/bulk-data/{part_id}`.
+/// Reply from `PUT /updates/{id}/bulk-data/{part_id}`; on `/v1` assembled from
+/// the `POST /updates/{id}/bulk-data` answer (see
+/// [`FlashClient::upload_part_stream`]).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PartUploadResponse {
     pub part_id: String,
     pub size: u64,
     pub sha256: String,
     pub href: String,
+}
+
+/// Body of `POST /updates/{id}/bulk-data` — §7.20 Table 303.
+#[cfg(feature = "dialect-v1")]
+#[derive(Debug, Deserialize)]
+struct PartCreatedResponse {
+    id: String,
 }
 
 /// ISO 17978-3 §7.18.7 Table 270 — body of `GET /updates/{id}/status`.
@@ -383,6 +395,26 @@ fn package_id_from(name: &str, version: &str) -> String {
     }
 }
 
+/// The `Content-Disposition` naming `part_id` in a `/v1` bulk-data upload:
+/// `form-data; name="…"; filename="…"`, the part id a quoted-string (`\` before
+/// `"` and `\`). The server takes the `filename` parameter, unquoted and
+/// trimmed, from a header that must be visible ASCII; a part id with any other
+/// character (space excepted) or with leading or trailing spaces cannot be named
+/// there and is refused before the upload is sent.
+#[cfg(feature = "dialect-v1")]
+fn part_disposition(part_id: &str) -> Result<String> {
+    if !part_id.chars().all(|c| c == ' ' || c.is_ascii_graphic()) || part_id.trim() != part_id {
+        return Err(FlashError::TransferFailed(format!(
+            "part id {part_id:?} cannot be named in Content-Disposition \
+             (printable ASCII only, no leading or trailing spaces)"
+        )));
+    }
+    let quoted = part_id.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!(
+        "form-data; name=\"{quoted}\"; filename=\"{quoted}\""
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // /updates lifecycle
 // ---------------------------------------------------------------------------
@@ -440,13 +472,20 @@ impl FlashClient {
         Ok(body)
     }
 
-    /// `PUT {component}/updates/{update_id}/bulk-data/{part_id}`
-    /// from any [`reqwest::Body`] — a file, a wrapped byte stream, or in-memory
-    /// bytes. **Constant-memory** when `body` is a stream (the engine wraps a
-    /// `tokio::fs::File` so a multi-hundred-MB image never lands in RAM). `len`,
-    /// when known, sets `content-length`; `None` ⇒ chunked transfer-encoding
-    /// (the receive side reads the body as a stream either way). Lazily opens an
-    /// update session if none is currently open.
+    /// Upload part `part_id` of the open update from any [`reqwest::Body`] — a
+    /// file, a wrapped byte stream, or in-memory bytes. **Constant-memory** when
+    /// `body` is a stream (the engine wraps a `tokio::fs::File` so a
+    /// multi-hundred-MB image never lands in RAM). `len`, when known, sets
+    /// `content-length`; `None` ⇒ chunked transfer-encoding (the receive side
+    /// reads the body as a stream either way). Lazily opens an update session if
+    /// none is currently open.
+    ///
+    /// On `/v1` this is the §7.20 upload, `POST {component}/updates/{update_id}/bulk-data`,
+    /// the part named by `Content-Disposition` (`form-data; name="…"; filename="…"`); the
+    /// result is assembled from its answer: `part_id` the body's `id`, `sha256`
+    /// the `ETag`, `href` the `Location`, `size` = `len` (0 when `None`: the
+    /// answer carries no size). On the legacy tree it is
+    /// `PUT {component}/updates/{update_id}/bulk-data/{part_id}`.
     #[instrument(skip(self, body))]
     pub async fn upload_part_stream(
         &self,
@@ -455,10 +494,23 @@ impl FlashClient {
         len: Option<u64>,
     ) -> Result<PartUploadResponse> {
         let update_id = self.ensure_session().await?;
-        let encoded_part = utf8_percent_encode(part_id, PART_SEGMENT_ENCODE).to_string();
-        let url = self.build_url(&self.config.updates_part_path(&update_id, &encoded_part))?;
+        let (method, url, disposition) = match self.config.paths.dialect() {
+            #[cfg(feature = "dialect-legacy")]
+            Dialect::Legacy => {
+                let encoded_part = utf8_percent_encode(part_id, PART_SEGMENT_ENCODE).to_string();
+                let path = self.config.updates_part_path(&update_id, &encoded_part);
+                (Method::PUT, self.build_url(&path)?, None::<String>)
+            }
+            #[cfg(feature = "dialect-v1")]
+            Dialect::V1 => {
+                let path = self.config.updates_bulk_data_path(&update_id);
+                let disposition = part_disposition(part_id)?;
+                (Method::POST, self.build_url(&path)?, Some(disposition))
+            }
+        };
         info!(
-            "PUT {} ({})",
+            "{} {} ({})",
+            method,
             url,
             len.map(|n| format!("{n} bytes"))
                 .unwrap_or_else(|| "chunked".into())
@@ -466,8 +518,11 @@ impl FlashClient {
         let started = std::time::Instant::now();
         let mut req = self
             .client
-            .put(url)
+            .request(method, url)
             .header("content-type", "application/octet-stream");
+        if let Some(d) = disposition {
+            req = req.header(reqwest::header::CONTENT_DISPOSITION, d);
+        }
         if let Some(n) = len {
             req = req.header("content-length", n);
         }
@@ -477,7 +532,28 @@ impl FlashClient {
             .body(body)
             .send()
             .await?;
-        let resp_body: PartUploadResponse = self.handle_response(resp).await?;
+        let resp_body = match self.config.paths.dialect() {
+            #[cfg(feature = "dialect-legacy")]
+            Dialect::Legacy => self.handle_response(resp).await?,
+            #[cfg(feature = "dialect-v1")]
+            Dialect::V1 => {
+                let href = crate::client::location(&resp);
+                let sha256 = resp
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|e| e.to_str().ok())
+                    .unwrap_or_default()
+                    .trim_matches('"')
+                    .to_string();
+                let created: PartCreatedResponse = self.handle_response(resp).await?;
+                PartUploadResponse {
+                    part_id: created.id,
+                    size: len.unwrap_or(0),
+                    sha256,
+                    href,
+                }
+            }
+        };
         let elapsed = started.elapsed();
         match len {
             Some(n) => {
@@ -500,7 +576,7 @@ impl FlashClient {
         Ok(resp_body)
     }
 
-    /// `PUT …/bulk-data/{part_id}` from an in-memory buffer — a thin wrapper over
+    /// A part upload from an in-memory buffer — a thin wrapper over
     /// [`upload_part_stream`](Self::upload_part_stream) for callers that already
     /// hold the bytes (manifests, tests). Large payloads should stream instead.
     #[instrument(skip(self, data))]
@@ -1113,5 +1189,24 @@ mod tests {
             body.verdict_scope(),
             Some(&VerdictScope::Other("fleet".into()))
         );
+    }
+
+    /// The part id is a quoted-string in both parameters; what the header cannot carry is
+    /// refused.
+    #[cfg(feature = "dialect-v1")]
+    #[test]
+    fn part_disposition_quotes_the_part_id() {
+        use super::part_disposition;
+        assert_eq!(
+            part_disposition("#platform.img").unwrap(),
+            r##"form-data; name="#platform.img"; filename="#platform.img""##
+        );
+        assert_eq!(
+            part_disposition(r#"a "b" \ c"#).unwrap(),
+            r#"form-data; name="a \"b\" \\ c"; filename="a \"b\" \\ c""#
+        );
+        for unnamable in ["caf\u{e9}", "tab\there", " lead", "trail "] {
+            assert!(part_disposition(unnamable).is_err(), "{unnamable:?}");
+        }
     }
 }
