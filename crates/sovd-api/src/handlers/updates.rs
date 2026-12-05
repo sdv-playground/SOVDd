@@ -170,7 +170,7 @@ pub struct UpdateStatusBody {
     pub substate: Option<&'static str>,
     /// Vendor extension (ISO 17978-3 §5.4.5 permits `x-<ext>-` fields):
     /// the component's declared `ResetKind` from its `ActivationState`,
-    /// captured once at register time. Lets the campaign orchestrator
+    /// captured at register time and refreshed after activation. Lets the campaign orchestrator
     /// route RT/host-os components through a coalesced ECU reset instead
     /// of defaulting every component to `Local`.
     #[serde(rename = "x-ota-reset-kind", skip_serializing_if = "Option::is_none")]
@@ -572,10 +572,11 @@ async fn register(
         }
     };
 
-    // Capture the component's declared ResetKind once, while it's idle
-    // (cheap here; `get_activation_state` can be slow mid-flash, so we
-    // never re-read it per status-poll). Surfaced on the wire as
-    // `x-ota-reset-kind` for the campaign orchestrator. Done before
+    // Capture the component's declared ResetKind while it's idle (cheap
+    // here; `get_activation_state` can be slow mid-flash, so we never
+    // re-read it per status-poll — only once more, right after
+    // activation). Surfaced on the wire as `x-ota-reset-kind` for the
+    // campaign orchestrator. Done before
     // taking the `state.updates` lock — never `.await` while holding it.
     let reset_kind = backend
         .get_activation_state()
@@ -1308,6 +1309,16 @@ async fn put_execute_inner(
                 });
                 return;
             }
+        }
+        // Re-read the restart need now that the update is in effect: a
+        // backend may have activated it without any restart. Read before
+        // the entry pauses or completes, so a client that sees either
+        // already sees the new value; on a failed read the registration
+        // value stays.
+        if let Ok(a) = backend.get_activation_state().await {
+            let _ = mutate_entry(&task_state, &task_key, registration_token, |entry| {
+                entry.reset_kind = Some(a.reset_kind);
+            });
         }
         if !orchestrated {
             let _ = mutate_entry(&task_state, &task_key, registration_token, |entry| {
