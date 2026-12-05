@@ -98,6 +98,11 @@ struct MockBackend {
     /// Report this backend's updates as members of a node transaction
     /// (`VerdictScope::Node`).
     node_scope: AtomicBool,
+    /// When set, `get_activation_state` reports `RequiresEcuReset` until
+    /// `activate` has run, and this kind with state `Activated` after it.
+    reset_kind_after_activate: Mutex<Option<sovd_core::ResetKind>>,
+    /// Make `get_activation_state` fail once `activate` has run.
+    activation_query_error_after_activate: AtomicBool,
     /// Optional gateway-style child sub-entity (drives the C-073
     /// gateway-child subscription-resource path).
     child: Option<Arc<MockBackend>>,
@@ -147,6 +152,8 @@ impl MockBackend {
             received: Mutex::new(HashMap::new()),
             read_part_unsupported: AtomicBool::new(false),
             node_scope: AtomicBool::new(false),
+            reset_kind_after_activate: Mutex::new(None),
+            activation_query_error_after_activate: AtomicBool::new(false),
             child,
             data_tx: tokio::sync::broadcast::channel(16).0,
         }
@@ -338,6 +345,33 @@ impl DiagnosticBackend for MockBackend {
             return Err(BackendError::Internal(
                 "forced activation-state query failure".into(),
             ));
+        }
+        let activated = self.hook_log.lock().iter().any(|h| h == "activate");
+        if activated
+            && self
+                .activation_query_error_after_activate
+                .load(Ordering::SeqCst)
+        {
+            return Err(BackendError::Internal(
+                "forced activation-state query failure after activate".into(),
+            ));
+        }
+        if let Some(after) = *self.reset_kind_after_activate.lock() {
+            let (state, reset_kind) = if activated {
+                (CoreFlashState::Activated, after)
+            } else {
+                (
+                    *self.flash_state.lock(),
+                    sovd_core::ResetKind::RequiresEcuReset,
+                )
+            };
+            return Ok(sovd_core::ActivationState {
+                supports_rollback: self.shape.shape == "banked",
+                state,
+                active_version: None,
+                previous_version: None,
+                reset_kind,
+            });
         }
         Ok(sovd_core::ActivationState {
             supports_rollback: self.shape.shape == "banked",
@@ -2524,6 +2558,55 @@ async fn banked_awaiting_verdict(tree: Tree) -> (TestServer, Arc<MockBackend>, S
     (server, backend, id)
 }
 
+/// Banked server whose restart need drops to `none` once `activate` has
+/// run, driven to the awaiting-verdict point; `fail_after` makes the
+/// post-activation activation-state read fail instead.
+async fn reset_kind_changing_awaiting_verdict(
+    tree: Tree,
+    fail_after: bool,
+) -> (TestServer, String) {
+    let (server, backend) = spawn_with("banked").await;
+    *backend.reset_kind_after_activate.lock() = Some(sovd_core::ResetKind::None);
+    backend
+        .activation_query_error_after_activate
+        .store(fail_after, Ordering::SeqCst);
+    let id = open_update(&server, tree).await;
+    upload_part(&server, tree, &id, "manifest", b"banked").await;
+    upload_part(&server, tree, &id, "#kernel", b"\xCAfake").await;
+
+    // Before execute: the value read at registration.
+    let body = get_status(&server, tree, &id).await;
+    assert_eq!(body["x-ota-reset-kind"], "requires_ecu_reset", "{tree:?}");
+    assert_eq!(body["x-update"]["reset_kind"], "node", "{tree:?}");
+
+    prepare_and_orchestrated_execute(&server, tree, &id).await;
+    wait_for_substate(&server, tree, &id, "awaiting-verdict").await;
+    (server, id)
+}
+
+#[tokio::test]
+async fn status_reports_reset_kind_after_activation() {
+    for tree in Tree::ALL {
+        let (server, id) = reset_kind_changing_awaiting_verdict(tree, false).await;
+        let body = get_status(&server, tree, &id).await;
+        assert_eq!(body["x-ota-substate"], "awaiting-verdict", "{tree:?}");
+        assert_eq!(body["x-ota-reset-kind"], "none", "{tree:?}");
+        assert_eq!(body["x-update"]["reset_kind"], "none", "{tree:?}");
+    }
+}
+
+#[tokio::test]
+async fn failed_post_activation_read_keeps_registration_reset_kind() {
+    for tree in Tree::ALL {
+        let (server, id) = reset_kind_changing_awaiting_verdict(tree, true).await;
+        let body = get_status(&server, tree, &id).await;
+        assert_eq!(body["x-ota-substate"], "awaiting-verdict", "{tree:?}");
+        assert_eq!(body["status"], "inProgress", "{tree:?}");
+        assert_eq!(body["x-ota-reset-kind"], "requires_ecu_reset", "{tree:?}");
+        assert_eq!(body["x-update"]["reset_kind"], "node", "{tree:?}");
+    }
+}
+
 #[tokio::test]
 async fn x_update_commit_mirrors_x_ota_commit() {
     for tree in Tree::ALL {
@@ -2531,6 +2614,9 @@ async fn x_update_commit_mirrors_x_ota_commit() {
 
         let body = get_status(&server, tree, &id).await;
         assert_eq!(body["x-update"]["state"], "EXECUTING", "{tree:?}");
+        // A backend whose restart need does not change keeps its value
+        // across the post-activation re-read.
+        assert_eq!(body["x-ota-reset-kind"], "local", "{tree:?}");
         assert_eq!(body["x-update"]["reset_kind"], "component", "{tree:?}");
 
         let resp = put(&server, &x_update_path(tree, &id, "x-update-commit")).await;
