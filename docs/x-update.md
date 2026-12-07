@@ -118,6 +118,17 @@ An unknown update answers 404 first; then the state checks answer as before (409
 request serves every update shape: a single-shot update takes it and commits on its own as before.
 The capability description (`GET /v1/docs`) lists execute without parameters.
 
+An executor may arm several updates in one step. When the backend of an update names other
+components as members of its node transaction, `execute` on that update arms every member: the
+server starts the execute of each member's prepared update as well, so all of them read EXECUTING.
+It is refused with 409 `precondition-not-fulfilled`, and nothing is armed, while a member is not
+PREPARED (the message names it), and with 403 when the client's scope does not cover every member.
+An update the client does not want is deleted first.
+
+Under `/v1`, `execute` on an update that is already in phase execute and in progress is accepted
+and changes nothing. A client that executes the members one after the other therefore needs no
+change: its first execute arms all, the others are accepted.
+
 Under `/v1`, `PUT {entity}/updates/{update_id}/automated` answers 409
 `update-automated-not-supported`: an automated chain gives no verdict.
 
@@ -181,6 +192,14 @@ all or nothing. The answer is an ISO §7.14 OperationExecution:
 | 409 | every refusal was "busy" (retry later) |
 | 500 | any other refusal |
 
+`POST /v1/operations/x-update-execute/executions`, body `{"nonce"?: string}`, arms every update of
+the node transaction in one step: all of them, or none. It is refused with 409, and nothing is
+changed, unless every member is PREPARED; the message names each that is not. On success every
+member reads EXECUTING. `result` carries `armed` and `skipped`. Like the verdict operations it is
+served by the embedding machine manager, which starts the members' updates through this crate's
+`AppState::execute_prepared`. Per-update `execute` on a member stays accepted and ends in the same
+state (see "Execute").
+
 Served by the embedding machine manager, not by this crate. Its node operation settles the
 members' waiting updates through this crate's `AppState::deliver_verdict` (a library call, no
 route): the verdict goes to each update of the component that waits for one after its execute
@@ -189,7 +208,8 @@ route): the verdict goes to each update of the component that waits for one afte
 commit or rollback succeeded. While an update of the component is still executing (before it waits
 for a verdict) the call is refused as a conflict and settles nothing. A component with no update
 waiting (none registered, or the server restarted) is reported as such, and the embedder acts on it
-directly.
+directly. `AppState::execute_prepared` (a library call, no route) starts a component's prepared
+update as a `/v1` `execute` would, members included, and returns its id.
 
 ## Delete
 

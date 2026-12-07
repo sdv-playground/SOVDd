@@ -148,3 +148,49 @@ async fn registered_state_name() {
         assert_eq!(body["x-update"]["state"], expected, "{update}: {body}");
     }
 }
+
+/// ISO 17978-3 §7.18.6 (docs/x-update.md "Execute"): `execute` on an update
+/// already in phase execute and in progress is accepted under `/v1` with the
+/// first answer (202 + `Location`) and changes nothing; the legacy tree keeps
+/// its 409 `update-execution-in-progress`.
+#[tokio::test]
+async fn repeated_execute() {
+    for tree in Tree::ALL {
+        let server = server().await;
+        repeated_execute_at(&server, tree, &update_url(tree, "u1")).await;
+    }
+}
+
+/// [`repeated_execute`] on `update` (registered as `u1` on `OTA`).
+pub async fn repeated_execute_at(
+    server: &sovd_client::testing::TestServer,
+    tree: Tree,
+    update: &str,
+) {
+    let resp = register(server, tree, json!({ "id": "u1" })).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    upload_and_prepare(server, update).await;
+    let path = format!("{update}/execute?x-ota-control=orchestrated");
+    let resp = send(server, Method::PUT, &path, &[], None).await;
+    assert_eq!(resp.status().as_u16(), 202, "{path}");
+    let first = header(&resp, "location");
+    let before = poll_until(server, update, |b| {
+        b["x-ota-substate"] == "awaiting-verdict"
+    })
+    .await;
+
+    let resp = send(server, Method::PUT, &path, &[], None).await;
+    match tree {
+        Tree::V1 => {
+            assert_eq!(resp.status().as_u16(), 202, "{path}: repeated");
+            assert_eq!(header(&resp, "location"), first);
+        }
+        #[cfg(feature = "legacy-tree")]
+        Tree::Legacy => {
+            assert_eq!(resp.status().as_u16(), 409, "{path}: repeated");
+            let err: Value = resp.json().await.expect("error body");
+            assert_eq!(err["error_code"], "update-execution-in-progress", "{err}");
+        }
+    }
+    assert_eq!(status(server, update).await, before, "{update}");
+}
