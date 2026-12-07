@@ -251,6 +251,11 @@ pub fn route_capability(method: &Method, path: &str) -> Capability {
         // explicit so the integrator contract is stated, not inferred — and so
         // narrowing that prefix later can't silently downgrade these routes.
         Capability::UpdateVerdict
+    } else if path.contains("/operations/x-update-execute") {
+        // The embedder's node execute (docs/x-update.md, "Per node
+        // (operations)") arms what a per-update `execute` arms, so it needs
+        // what that needs, not the generic operations capability.
+        Capability::UpdateExecute
     } else if path.contains("/operations/factory-reset") {
         Capability::FactoryReset
     } else if path.ends_with("/status/restart") || path.contains("/reset") {
@@ -901,6 +906,15 @@ mod tests {
                     Capability::UpdateVerdict
                 );
             }
+            // The node execute (served by the embedder) needs what a per-update
+            // execute needs.
+            assert_eq!(
+                route_capability(
+                    &post,
+                    &format!("{b}/operations/x-update-execute/executions")
+                ),
+                Capability::UpdateExecute
+            );
             // The retired single verdict verb, still served by machine managers
             // during the alias period.
             assert_eq!(
