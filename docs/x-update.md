@@ -170,7 +170,9 @@ answers.
 
 ### Per node (operations)
 
-`POST /vehicle/v1/operations/x-update-commit/executions` and `…/x-update-rollback/executions`,
+`POST {base}/operations/x-update-commit/executions` and `…/x-update-rollback/executions`
+(`{base}` as under "Node-level collection": on `/v1` of a server configured with a node it is the
+node, `/v1/components/{node}`),
 body `{"nonce"?: string}`, commit or roll back every component in the node's open transaction,
 all or nothing. The answer is an ISO §7.14 OperationExecution:
 
@@ -192,7 +194,7 @@ all or nothing. The answer is an ISO §7.14 OperationExecution:
 | 409 | every refusal was "busy" (retry later) |
 | 500 | any other refusal |
 
-`POST /v1/operations/x-update-execute/executions`, body `{"nonce"?: string}`, arms every update of
+Under `/v1`, `POST {base}/operations/x-update-execute/executions`, body `{"nonce"?: string}`, arms every update of
 the node transaction in one step: all of them, or none. It is refused with 409, and nothing is
 changed, unless every member is PREPARED; the message names each that is not. On success every
 member reads EXECUTING. `result` carries `armed` and `skipped`. Like the verdict operations it is
