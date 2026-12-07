@@ -654,6 +654,25 @@ impl AppState {
         crate::handlers::updates::deliver_verdict(self, component_id, verdict).await
     }
 
+    /// Start the execute of `component_id`'s prepared update, as a `/v1`
+    /// client's `PUT …/execute` would (orchestrated; the backend's
+    /// `execute_members` applies). Returns the update id. This is the arming
+    /// path of an embedder's node operation (docs/x-update.md, "Per node"):
+    /// the members' updates then read EXECUTING as after a per-update
+    /// execute. No route serves it, and no client scope is checked: the
+    /// embedder authorizes its own route.
+    ///
+    /// The update is the component's only one that is prepared, failed in
+    /// execute, or already executing; one already executing is accepted
+    /// without effect, as a repeated execute is. With none the call is
+    /// `ApiError::NotFound`, with several `ApiError::Conflict`; otherwise it
+    /// answers what the route would (e.g. `ApiError::Conflict` when the
+    /// backend's `execute_members` refuses). It returns once the execute has
+    /// started, not when it waits for its verdict.
+    pub async fn execute_prepared(&self, component_id: &str) -> Result<String, ApiError> {
+        crate::handlers::updates::execute_prepared(self, component_id).await
+    }
+
     /// Get the output config for a specific component and output
     pub fn get_output_config(&self, component_id: &str, output_id: &str) -> Option<&OutputConfig> {
         self.output_configs

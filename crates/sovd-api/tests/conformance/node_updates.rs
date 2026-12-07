@@ -350,3 +350,13 @@ async fn node_scope_follows_component() {
             .contains(&id));
     }
 }
+
+/// The node-level route answers a repeated `execute` as the component route
+/// does (see `updates::repeated_execute`).
+#[tokio::test]
+async fn node_repeated_execute() {
+    for tree in Tree::ALL {
+        let server = server().await;
+        crate::updates::repeated_execute_at(&server, tree, &node_url(tree, "u1")).await;
+    }
+}

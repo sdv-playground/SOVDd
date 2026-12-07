@@ -1110,6 +1110,7 @@ async fn put_prepare_inner(
 pub async fn put_execute(
     State(state): State<AppState>,
     Extension(tree): Extension<Tree>,
+    client: Option<Extension<ClientContext>>,
     Path((component_id, update_id)): Path<(String, String)>,
     Query(query): Query<ExecuteQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -1121,10 +1122,15 @@ pub async fn put_execute(
         update_id,
         query,
         None,
+        client.as_deref(),
     )
     .await
 }
 
+/// `client` is the requester whose component scope must cover every member
+/// of the node transaction the execute arms; `None` when auth is off or for
+/// an embedder's call.
+#[allow(clippy::too_many_arguments)]
 async fn put_execute_inner(
     state: AppState,
     tree: Tree,
@@ -1133,6 +1139,7 @@ async fn put_execute_inner(
     update_id: String,
     query: ExecuteQuery,
     expected_token: Option<Uuid>,
+    client: Option<&ClientContext>,
 ) -> Result<(StatusCode, HeaderMap), ApiError> {
     let backend = state.get_backend(&component_id)?;
     let is_singleshot = backend.update_shape() == "singleshot";
@@ -1142,55 +1149,228 @@ async fn put_execute_inner(
     // standard mode so callers can use one verb across both shapes.
     let orchestrated = query.orchestrated_on(tree) && !is_singleshot;
     let key = UpdateKey::new(&component_id, &update_id);
+    let check = |store: &std::collections::HashMap<UpdateKey, UpdatesEntry>| {
+        let entry = store
+            .get(&key)
+            .ok_or_else(|| ApiError::NotFound(format!("update {update_id} not found")))?;
+        execute_precheck(tree, &query, expected_token, &update_id, entry)
+    };
+
+    // `/v1`: the members of the node transaction this execute arms. Asked
+    // only for a fresh execute (a repeated one changes nothing) and outside
+    // the store lock (the backend may consult its own state); any refusal
+    // comes before a state change. Singleshot has no node transaction.
+    let mut members = Vec::new();
+    if tree == Tree::V1 && !is_singleshot {
+        if check(&state.updates.0.lock())? == ExecuteStart::Repeated {
+            return accepted_with_status_location(tree, at, &component_id, &update_id);
+        }
+        members = backend.execute_members()?;
+        for member in &members {
+            authorize_component(tree, client, member)?;
+        }
+    }
 
     let registration_token = {
         let mut store = state.updates.0.lock();
-        let entry = store
-            .get_mut(&key)
-            .ok_or_else(|| ApiError::NotFound(format!("update {update_id} not found")))?;
-        // `/v1` never runs an execute nobody will settle: every execute is
-        // orchestrated, so the x-ota alias may name only that mode.  Another
-        // value is refused before any state change.
-        if tree == Tree::V1 && query.control.is_some() && !query.is_orchestrated() {
-            return Err(ApiError::MissingParameter {
-                message: "x-ota-control accepts only orchestrated: this server \
-                          settles an update only on the tester's verdict"
-                    .into(),
-                name: "x-ota-control",
-                accepted: EXECUTE_CONTROL,
-            });
+        // Checked again: another execute may have started meanwhile.
+        if check(&store)? == ExecuteStart::Repeated {
+            return accepted_with_status_location(tree, at, &component_id, &update_id);
         }
-        if expected_token.is_some_and(|token| token != entry.registration_token) {
-            return Err(ApiError::Conflict(format!(
-                "update {update_id} was replaced before execute started"
-            )));
-        }
-        if matches!(entry.status, Status::InProgress) {
-            return Err(ApiError::UpdateExecutionInProgress(format!(
-                "update {update_id} is already in {} phase, status inProgress",
-                entry.phase.as_str()
-            )));
-        }
-        // Spec §7.18.6: execute requires prepare to have completed.
-        if !(entry.phase == Phase::Prepare && entry.status == Status::Completed
-            || entry.phase == Phase::Execute && entry.status == Status::Failed)
-        {
-            return Err(ApiError::Conflict(format!(
-                "execute requires prepare/completed, got {}/{}",
-                entry.phase.as_str(),
-                entry.status.as_str()
-            )));
-        }
-        entry.phase = Phase::Execute;
-        entry.status = Status::InProgress;
-        entry.progress = Some(0);
-        entry.step = Some("starting execute".into());
-        entry.error = None;
+        let entry = store.get_mut(&key).expect("checked above");
+        begin_execute(entry);
         entry.registration_token
     };
 
+    spawn_execute(
+        &state,
+        key,
+        registration_token,
+        is_singleshot,
+        orchestrated,
+        members,
+    );
+    accepted_with_status_location(tree, at, &component_id, &update_id)
+}
+
+/// How an execute request on an update proceeds.
+#[derive(Debug, PartialEq, Eq)]
+enum ExecuteStart {
+    /// Prepared (or failed in execute): start the execute.
+    Fresh,
+    /// `/v1`, already in phase execute and in progress: accepted, nothing
+    /// changes.
+    Repeated,
+}
+
+/// The checks of an execute request on `entry`, before any state change.
+fn execute_precheck(
+    tree: Tree,
+    query: &ExecuteQuery,
+    expected_token: Option<Uuid>,
+    update_id: &str,
+    entry: &UpdatesEntry,
+) -> Result<ExecuteStart, ApiError> {
+    // `/v1` never runs an execute nobody will settle: every execute is
+    // orchestrated, so the x-ota alias may name only that mode.  Another
+    // value is refused before any state change.
+    if tree == Tree::V1 && query.control.is_some() && !query.is_orchestrated() {
+        return Err(ApiError::MissingParameter {
+            message: "x-ota-control accepts only orchestrated: this server \
+                      settles an update only on the tester's verdict"
+                .into(),
+            name: "x-ota-control",
+            accepted: EXECUTE_CONTROL,
+        });
+    }
+    if expected_token.is_some_and(|token| token != entry.registration_token) {
+        return Err(ApiError::Conflict(format!(
+            "update {update_id} was replaced before execute started"
+        )));
+    }
+    // `/v1`: an execute that is already running (or waits for its verdict)
+    // is accepted again without effect, so a client that executes the
+    // members of a node transaction one by one finds the later ones armed.
+    if tree == Tree::V1 && entry.phase == Phase::Execute && entry.status == Status::InProgress {
+        return Ok(ExecuteStart::Repeated);
+    }
+    if matches!(entry.status, Status::InProgress) {
+        return Err(ApiError::UpdateExecutionInProgress(format!(
+            "update {update_id} is already in {} phase, status inProgress",
+            entry.phase.as_str()
+        )));
+    }
+    // Spec §7.18.6: execute requires prepare to have completed.
+    if !(entry.phase == Phase::Prepare && entry.status == Status::Completed
+        || entry.phase == Phase::Execute && entry.status == Status::Failed)
+    {
+        return Err(ApiError::Conflict(format!(
+            "execute requires prepare/completed, got {}/{}",
+            entry.phase.as_str(),
+            entry.status.as_str()
+        )));
+    }
+    Ok(ExecuteStart::Fresh)
+}
+
+/// Move a checked entry into execute/inProgress, the state its task starts
+/// from.
+fn begin_execute(entry: &mut UpdatesEntry) {
+    entry.phase = Phase::Execute;
+    entry.status = Status::InProgress;
+    entry.progress = Some(0);
+    entry.step = Some("starting execute".into());
+    entry.error = None;
+}
+
+/// The update of `component_id` that an execute naming no update id
+/// addresses: its only one that is prepared, failed in execute, or already
+/// executing. `NotFound` with none, `Conflict` with several.
+fn sole_executable(
+    store: &std::collections::HashMap<UpdateKey, UpdatesEntry>,
+    component_id: &str,
+) -> Result<(UpdateKey, Uuid), ApiError> {
+    let found: Vec<(&UpdateKey, &UpdatesEntry)> = store
+        .iter()
+        .filter(|(key, entry)| {
+            key.component_id() == component_id
+                && matches!(
+                    (entry.phase, entry.status),
+                    (Phase::Prepare, Status::Completed)
+                        | (Phase::Execute, Status::Failed)
+                        | (Phase::Execute, Status::InProgress)
+                )
+        })
+        .collect();
+    match found.as_slice() {
+        [] => Err(ApiError::NotFound(format!(
+            "no prepared update on component {component_id}"
+        ))),
+        [(key, entry)] => Ok(((*key).clone(), entry.registration_token)),
+        _ => Err(ApiError::Conflict(format!(
+            "component {component_id} has several updates to execute ({})",
+            found
+                .iter()
+                .map(|(key, _)| key.update_id())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// Start the execute of member `component_id`'s prepared update, as a `/v1`
+/// execute of it would (orchestrated), on behalf of the update that arms its
+/// node transaction. The member's own `execute_members` is not asked: the
+/// initiator has armed the whole transaction. A member that is already
+/// executing is left as it is; one with no single update to execute, or
+/// singleshot (no node transaction), is skipped with a warning. Never fails
+/// the initiator.
+fn start_member(state: &AppState, component_id: &str) {
+    let skip = |why: String| {
+        tracing::warn!(
+            member = component_id,
+            "node transaction member not armed: {why}"
+        );
+    };
+    match state.get_backend(component_id) {
+        Ok(backend) if backend.update_shape() == "singleshot" => {
+            return skip("singleshot updates are not armed as members".into())
+        }
+        Ok(_) => {}
+        Err(e) => return skip(format!("{e:?}")),
+    }
+    let (key, registration_token) = {
+        let mut store = state.updates.0.lock();
+        let (key, token) = match sole_executable(&store, component_id) {
+            Ok(found) => found,
+            Err(e) => return skip(format!("{e:?}")),
+        };
+        let entry = store.get_mut(&key).expect("found above");
+        if entry.phase == Phase::Execute && entry.status == Status::InProgress {
+            return;
+        }
+        begin_execute(entry);
+        (key, token)
+    };
+    spawn_execute(state, key, registration_token, false, true, Vec::new());
+}
+
+/// [`AppState::execute_prepared`].
+pub(crate) async fn execute_prepared(
+    state: &AppState,
+    component_id: &str,
+) -> Result<String, ApiError> {
+    state.get_backend(component_id)?;
+    let (key, token) = sole_executable(&state.updates.0.lock(), component_id)?;
+    put_execute_inner(
+        state.clone(),
+        Tree::V1,
+        UpdatePath::Component,
+        component_id.to_string(),
+        key.update_id().to_string(),
+        ExecuteQuery::default(),
+        Some(token),
+        None,
+    )
+    .await?;
+    Ok(key.update_id().to_string())
+}
+
+/// Spawn the execute task of the entry at `key` (already in
+/// execute/inProgress, incarnation `registration_token`) and record its
+/// handle. Once this update's `finalize_flash` has held, the task starts the
+/// execute of each of `members` (see [`start_member`]); a failed finalize
+/// leaves them prepared.
+fn spawn_execute(
+    state: &AppState,
+    key: UpdateKey,
+    registration_token: Uuid,
+    is_singleshot: bool,
+    orchestrated: bool,
+    members: Vec<String>,
+) {
     let task_state = state.clone();
-    let task_component_id = component_id.clone();
+    let task_component_id = key.component_id().to_string();
     let task_key = key.clone();
     let join = tokio::spawn(async move {
         let backend = match task_state.get_backend(&task_component_id) {
@@ -1226,6 +1406,10 @@ async fn put_execute_inner(
                 entry.task_handle = None;
             });
             return;
+        }
+        // This update is armed: arm the rest of its node transaction.
+        for member in &members {
+            start_member(&task_state, member);
         }
 
         if is_singleshot {
@@ -1437,9 +1621,6 @@ async fn put_execute_inner(
             entry.task_handle = Some(join.abort_handle());
         }
     }
-
-    let (status, headers) = accepted_with_status_location(tree, at, &component_id, &update_id)?;
-    Ok((status, headers))
 }
 
 /// `PUT /vehicle/v1/components/{component_id}/updates/{update_id}/automated`
@@ -1543,6 +1724,7 @@ async fn automated(
             task_update_id,
             ExecuteQuery::default(),
             Some(registration_token),
+            None,
         )
         .await;
     });
@@ -2743,7 +2925,17 @@ pub async fn put_node_execute(
     Query(query): Query<ExecuteQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let owner = node_owner(&state, tree, client.as_deref(), &uri, &update_id).await?;
-    put_execute_inner(state, tree, UpdatePath::Node, owner, update_id, query, None).await
+    put_execute_inner(
+        state,
+        tree,
+        UpdatePath::Node,
+        owner,
+        update_id,
+        query,
+        None,
+        client.as_deref(),
+    )
+    .await
 }
 
 /// `PUT {base}/updates/{update_id}/automated`.

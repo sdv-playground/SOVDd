@@ -122,8 +122,8 @@ impl DiagnosticBackend for MockBackend {
 
 /// A test authorizer with the built-in component-scope decision: the bearer
 /// value is looked up in a fixed token→scopes table (`token-a`: `ecu_a` only,
-/// `token-vm1`: `vm1` only, `token-all`: every component, `token-none`: no
-/// component), then a component-addressed
+/// `token-vm1`: `vm1` only, `token-ab`: `ecu_a` and `ecu_b`, `token-all`:
+/// every component, `token-none`: no component), then a component-addressed
 /// route needs the matching `component:<id>` scope.
 pub struct ScopedAuthorizer;
 
@@ -134,6 +134,9 @@ impl Authorizer for ScopedAuthorizer {
             Some("Bearer token-a") => vec!["component:ecu_a".to_string()],
             Some("Bearer token-vm1") => vec!["component:vm1".to_string()],
             Some("Bearer token-all") => vec!["component:*".to_string()],
+            Some("Bearer token-ab") => {
+                vec!["component:ecu_a".to_string(), "component:ecu_b".to_string()]
+            }
             Some("Bearer token-none") => vec![],
             Some(_) => return Err("invalid token".into()),
             None => return Err("missing Authorization header".into()),
@@ -270,6 +273,18 @@ pub struct BankedBackend {
     /// When set, `activate` waits for a notification on it (an execute
     /// held before `awaiting-verdict`).
     pub activate_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// `update_shape` (`banked` by default).
+    pub shape: &'static str,
+    /// What `execute_members` answers: `Ok(members)`, or `Err(Busy(msg))`
+    /// while `members_busy` is set; and how often it was asked.
+    pub members: Mutex<Vec<String>>,
+    pub members_busy: Mutex<Option<String>>,
+    pub members_asked: Mutex<usize>,
+    /// Make `finalize_flash` fail.
+    pub fail_finalize: Mutex<bool>,
+    /// Calls of `finalize_flash` (this backend's id, in call order); may be
+    /// shared between backends to see the order across them.
+    pub finalizes: Arc<Mutex<Vec<String>>>,
 }
 
 impl BankedBackend {
@@ -296,6 +311,12 @@ impl BankedBackend {
             fail_commit: Mutex::new(false),
             fail_rollback: Mutex::new(false),
             activate_gate: Mutex::new(None),
+            shape: "banked",
+            members: Mutex::new(Vec::new()),
+            members_busy: Mutex::new(None),
+            members_asked: Mutex::new(0),
+            fail_finalize: Mutex::new(false),
+            finalizes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -309,10 +330,17 @@ impl DiagnosticBackend for BankedBackend {
         &self.capabilities
     }
     fn update_shape(&self) -> &'static str {
-        "banked"
+        self.shape
     }
     fn verdict_scope(&self) -> VerdictScope {
         self.scope
+    }
+    fn execute_members(&self) -> BackendResult<Vec<String>> {
+        *self.members_asked.lock() += 1;
+        match self.members_busy.lock().clone() {
+            Some(msg) => Err(BackendError::Busy(msg)),
+            None => Ok(self.members.lock().clone()),
+        }
     }
     fn update_transfer(&self) -> Vec<TransferMode> {
         self.transfer.clone()
@@ -396,6 +424,10 @@ impl DiagnosticBackend for BankedBackend {
         })
     }
     async fn finalize_flash(&self) -> BackendResult<()> {
+        self.finalizes.lock().push(self.info.id.clone());
+        if *self.fail_finalize.lock() {
+            return Err(BackendError::Internal("finalize refused".into()));
+        }
         *self.flash_state.lock() = FlashState::AwaitingReboot;
         Ok(())
     }

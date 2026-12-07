@@ -1115,6 +1115,15 @@ pub trait DiagnosticBackend: Send + Sync {
         VerdictScope::Update
     }
 
+    /// The other components whose prepared updates this component's `execute`
+    /// arms together with its own: one node transaction, armed in one step.
+    /// Empty (the default): the execute arms this update alone.
+    /// `Err(Busy)`: the transaction cannot be armed now (a member is not
+    /// prepared); the message names the members.
+    fn execute_members(&self) -> BackendResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// The transfer modes this entity's executor supports, preferred first.
     /// The default takes pushes only. Must not be empty: the list is served
     /// as returned.
@@ -1644,6 +1653,11 @@ mod held_update_tests {
     fn verdict_scope_defaults_to_update() {
         assert_eq!(VerdictScope::default(), VerdictScope::Update);
         assert_eq!(plain().verdict_scope(), VerdictScope::Update);
+    }
+
+    #[test]
+    fn execute_members_defaults_to_none() {
+        assert_eq!(plain().execute_members().unwrap(), Vec::<String>::new());
     }
 
     #[test]
