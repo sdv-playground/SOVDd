@@ -1,8 +1,9 @@
 //! An execute that arms a node transaction (docs/x-update.md, "Execute"):
 //! under `/v1` the backend of the executed update names the other components
 //! whose prepared updates its execute arms (`execute_members`); the server
-//! refuses up front when the backend says the transaction is not ready or the
-//! client's scope misses a member, and otherwise starts each member's execute
+//! refuses up front when the backend says the transaction is not ready, the
+//! client's scope misses a member, or a member is not prepared, and otherwise
+//! starts each member's execute
 //! once the initiator's `finalize_flash` has held. A repeated execute is
 //! accepted without effect. `AppState::execute_prepared` is the embedder's
 //! way to the same execute.
@@ -125,8 +126,9 @@ impl Fixture {
         body
     }
 
-    /// Register, upload and prepare update `id` on `component` under `/v1`.
-    async fn prepare(&self, component: &str, id: &str) {
+    /// Register and upload update `id` on `component` under `/v1`, not
+    /// prepared (prepare/pending).
+    async fn upload(&self, component: &str, id: &str) {
         let mut req = reqwest::Client::new()
             .post(format!(
                 "{}/v1/components/{component}/updates",
@@ -153,6 +155,12 @@ impl Fixture {
             req.send().await.expect("upload").status(),
             reqwest::StatusCode::CREATED
         );
+    }
+
+    /// Register, upload and prepare update `id` on `component` under `/v1`.
+    async fn prepare(&self, component: &str, id: &str) {
+        self.upload(component, id).await;
+        let update = format!("/v1/components/{component}/updates/{id}");
         let resp = self
             .send(reqwest::Method::PUT, &format!("{update}/prepare"))
             .await;
@@ -363,14 +371,86 @@ async fn failed_finalize_leaves_members_prepared() {
     assert_eq!(f.finalizes(), [A]);
 }
 
-/// A member without an update to execute is skipped; the initiator is armed.
+/// Refused with 409 `precondition-not-fulfilled` naming `ecu_b`, nothing
+/// changed: `ecu_a` stays prepared and nothing is finalized.
+async fn assert_member_refused(f: &Fixture, node: bool, why: &str) {
+    let err = execute_refused(f, None, &update_path(node, A, "ua"), 409).await;
+    assert_eq!(err["error_code"], "precondition-not-fulfilled", "{err}");
+    assert_eq!(
+        err["message"],
+        format!("execute refused: ecu_b {why}"),
+        "{err}"
+    );
+    assert_prepared(&f.status(A, "ua").await);
+    assert!(f.finalizes().is_empty());
+}
+
+/// A member whose update is uploaded but not prepared (prepare/pending) is
+/// not PREPARED: the execute is refused and arms nothing.
 #[tokio::test]
-async fn member_without_update_is_skipped() {
+async fn unprepared_member_is_refused() {
+    for node in [false, true] {
+        let f = spawn(None, no_setup).await;
+        f.prepare(A, "ua").await;
+        f.upload(B, "ub").await;
+        assert_member_refused(&f, node, "has no prepared update").await;
+        assert_eq!(f.status(B, "ub").await["phase"], "prepare");
+        assert_eq!(f.status(B, "ub").await["status"], "pending");
+    }
+}
+
+/// A member without any update is refused the same way.
+#[tokio::test]
+async fn member_without_update_is_refused() {
     let f = spawn(None, no_setup).await;
     f.prepare(A, "ua").await;
-    execute(&f, &update_path(false, A, "ua")).await;
+    assert_member_refused(&f, false, "has no prepared update").await;
+}
+
+/// A member with two updates to execute is refused: which one would arm is
+/// not decided.
+#[tokio::test]
+async fn member_with_several_updates_is_refused() {
+    let f = spawn(None, no_setup).await;
+    f.prepare(A, "ua").await;
+    f.prepare(B, "ub1").await;
+    f.prepare(B, "ub2").await;
+    assert_member_refused(&f, false, "has several updates to execute").await;
+}
+
+/// Scope is checked before the members' update state: a client without
+/// scope over an unprepared member gets 403, not the member's state.
+#[tokio::test]
+async fn member_scope_comes_before_its_state() {
+    let f = spawn(Some("token-all"), no_setup).await;
+    f.prepare(A, "ua").await;
+    let update = update_path(false, A, "ua");
+    let err = execute_refused(&f, Some("token-a"), &update, 403).await;
+    assert_eq!(err["error_code"], "insufficient-access-rights", "{err}");
+    let err = execute_refused(&f, Some("token-ab"), &update, 409).await;
+    assert_eq!(err["error_code"], "precondition-not-fulfilled", "{err}");
+    assert_prepared(&f.status(A, "ua").await);
+    assert!(f.finalizes().is_empty());
+}
+
+/// The legacy tree does not consult members: an unprepared member does not
+/// refuse its execute.
+#[cfg(feature = "legacy-tree")]
+#[tokio::test]
+async fn legacy_tree_ignores_unprepared_member() {
+    let f = spawn(None, no_setup).await;
+    f.prepare(A, "ua").await;
+    f.upload(B, "ub").await;
+    let resp = f
+        .send(
+            reqwest::Method::PUT,
+            "/vehicle/v1/components/ecu_a/updates/ua/execute?x-ota-control=orchestrated",
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::ACCEPTED);
     f.awaiting_verdict(A, "ua").await;
     assert_eq!(f.finalizes(), [A]);
+    assert_eq!(*f.a.members_asked.lock(), 0);
 }
 
 /// Singleshot has no node transaction: a singleshot initiator does not ask
@@ -408,6 +488,22 @@ async fn singleshot_takes_no_part() {
     assert_eq!(*f.b.members_asked.lock(), 0);
 }
 
+/// A singleshot member is exempt from the prepared check even without an
+/// update: the execute proceeds and the member is not started.
+#[tokio::test]
+async fn singleshot_member_without_update_takes_no_part() {
+    let f = spawn(None, |id, b| {
+        if id == B {
+            b.shape = "singleshot";
+        }
+    })
+    .await;
+    f.prepare(A, "ua").await;
+    execute(&f, &update_path(false, A, "ua")).await;
+    f.awaiting_verdict(A, "ua").await;
+    assert_eq!(f.finalizes(), [A]);
+}
+
 /// `AppState::execute_prepared` starts the component's prepared update as a
 /// `/v1` execute would, members included, and returns its id; again on the
 /// same update it is accepted without effect; with none it is `NotFound`.
@@ -429,4 +525,19 @@ async fn execute_prepared_starts_the_prepared_update() {
         f.state.execute_prepared("nope").await,
         Err(ApiError::NotFound(_))
     ));
+}
+
+/// `AppState::execute_prepared` gets the route's refusal of an unprepared
+/// member: `Conflict`, nothing changed.
+#[tokio::test]
+async fn execute_prepared_refuses_unprepared_member() {
+    let f = spawn(None, no_setup).await;
+    f.prepare(A, "ua").await;
+    f.upload(B, "ub").await;
+    match f.state.execute_prepared(A).await {
+        Err(ApiError::Conflict(msg)) => assert!(msg.contains("ecu_b"), "{msg}"),
+        other => panic!("expected Conflict, got {other:?}"),
+    }
+    assert_prepared(&f.status(A, "ua").await);
+    assert!(f.finalizes().is_empty());
 }
