@@ -1160,6 +1160,8 @@ async fn put_execute_inner(
     // only for a fresh execute (a repeated one changes nothing) and outside
     // the store lock (the backend may consult its own state); any refusal
     // comes before a state change. Singleshot has no node transaction.
+    // Scope comes before the members' update state, so a client without
+    // scope over a member learns nothing about that member's updates.
     let mut members = Vec::new();
     if tree == Tree::V1 && !is_singleshot {
         if check(&state.updates.0.lock())? == ExecuteStart::Repeated {
@@ -1169,6 +1171,7 @@ async fn put_execute_inner(
         for member in &members {
             authorize_component(tree, client, member)?;
         }
+        refuse_unprepared_members(&state, &members)?;
     }
 
     let registration_token = {
@@ -1298,13 +1301,54 @@ fn sole_executable(
     }
 }
 
+/// `/v1`: an execute that arms a node transaction is refused (409
+/// `precondition-not-fulfilled`, nothing armed) while a member is not
+/// PREPARED; the message names each such member (docs/x-update.md,
+/// "Execute"). The backend names the members, but only this server knows
+/// their update state, so the refusal is ours. A member counts as prepared
+/// when it has exactly one update to execute ([`sole_executable`]).
+/// Singleshot members take no part and are exempt.
+fn refuse_unprepared_members(state: &AppState, members: &[String]) -> Result<(), ApiError> {
+    let mut why = Vec::new();
+    let mut banked = Vec::new();
+    for member in members {
+        match state.get_backend(member) {
+            Ok(backend) if backend.update_shape() == "singleshot" => {}
+            Ok(_) => banked.push(member),
+            Err(_) => why.push(format!("{member} is not a known component")),
+        }
+    }
+    {
+        let store = state.updates.0.lock();
+        for member in banked {
+            match sole_executable(&store, member) {
+                Ok(_) => {}
+                Err(ApiError::Conflict(_)) => {
+                    why.push(format!("{member} has several updates to execute"))
+                }
+                Err(_) => why.push(format!("{member} has no prepared update")),
+            }
+        }
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::Conflict(format!(
+            "execute refused: {}",
+            why.join("; ")
+        )))
+    }
+}
+
 /// Start the execute of member `component_id`'s prepared update, as a `/v1`
 /// execute of it would (orchestrated), on behalf of the update that arms its
 /// node transaction. The member's own `execute_members` is not asked: the
 /// initiator has armed the whole transaction. A member that is already
-/// executing is left as it is; one with no single update to execute, or
-/// singleshot (no node transaction), is skipped with a warning. Never fails
-/// the initiator.
+/// executing is left as it is; a singleshot one (no node transaction) is
+/// skipped with a warning. The execute was refused up front when a member
+/// had no single update to execute ([`refuse_unprepared_members`]); the skip
+/// with a warning below covers only the residual race of such an update
+/// being deleted or replaced since. Never fails the initiator.
 fn start_member(state: &AppState, component_id: &str) {
     let skip = |why: String| {
         tracing::warn!(
